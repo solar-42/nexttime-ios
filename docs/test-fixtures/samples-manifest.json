@@ -1,0 +1,22 @@
+{
+  "createdAt": "2026-12-02T00:00:00Z",
+  "originalFictionalContent": true,
+  "samples": [
+    {
+      "file": "NextTime-Review-Catalog.nexttime",
+      "scope": "public_catalog",
+      "contentSchemaVersion": 3,
+      "publicRecords": 5,
+      "memories": 0,
+      "mediaEntries": 0
+    },
+    {
+      "file": "NextTime-Review-Memory.nexttime",
+      "scope": "private_content",
+      "contentSchemaVersion": 3,
+      "publicRecords": 0,
+      "memories": 1,
+      "mediaEntries": 0
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+fddm — License scope
+====================
+
+Copyright 2026 fddm contributors, where copyright exists.
+
+This repository uses separate licenses for different material:
+
+1. Apache License 2.0 (SPDX: Apache-2.0)
+   scripts/, schemas/, tests/, executable examples, configuration and workflows.
+   Full terms: LICENSES/Apache-2.0.txt.
+
+2. Creative Commons Attribution 4.0 International (SPDX: CC-BY-4.0)
+   Original documentation, and original data compilation/annotations for which
+   contributors have the necessary rights, unless a specific notice says otherwise.
+   Full terms: LICENSES/CC-BY-4.0.txt.
+   Attribution: "fddm contributors — https://github.com/solar-42/fddm";
+   retain source-specific attribution and indicate modifications when required.
+
+3. Third-party content is excluded from the default grants above.
+   Lyrics, photographs, artwork, audio/video, online spreadsheets and their
+   original compilations retain their respective rights and license terms.
+   A public URL or successful download does not establish permission to relicense.
+   Consult DATA_POLICY.md and the source/record-specific rights notices.
+   No additional copyright is asserted over facts that are not copyrightable.
+
+4. Personal information is not licensed by this repository.
+   Public schema definitions for local storage and .nexttime packages do not
+   authorize collecting, publishing or reusing a user's private content.
+
+The initial repository commit ea64ce7086109efb9c71b54dea192d6a918d1caf
+contained a GPL-3.0 license. That historical grant is not revoked by this
+change. New independently authored tools and specifications use the scope
+above; this notice does not relicense third-party GPL code.
+
+Dependency license terms remain those of the respective dependencies.
+The texts in LICENSES/ are the authoritative license terms; this file defines
+which material the project offers under each license.

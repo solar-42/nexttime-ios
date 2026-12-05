@@ -1,0 +1,29 @@
+# Build, editor and dependency state
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+build/
+node_modules/
+.dependencies/
+xcuserdata/
+*.xcuserstate
+*.xcresult/
+*.xcarchive/
+*.ipa
+*.dSYM/
+# Local credentials and signing
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.key
+*.mobileprovision
+*.cer
+*.pem
+# Private deployment/review materials are never part of this checkout
+private/
+secrets/
+artifacts/
+docs/app-store/

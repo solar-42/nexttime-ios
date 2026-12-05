@@ -1,0 +1,20 @@
+NextTime iOS
+Copyright 2026 Solar42 and contributors.
+
+Original application source, tests, tools, documentation and generated geometric
+placeholder assets are offered under Apache License 2.0, except material with
+its own license notice.
+
+This repository includes an offline validator derived from solar-42/fddm,
+revision cf1cc397d716365845d173e34d2df0ff978e4bc5.
+Attribution: fddm contributors — https://github.com/solar-42/fddm
+The derivative bundles schemas, validator code and local JavaScriptCore bridges.
+Retain the license and attribution files under:
+ios/NextTime/Core/Sources/NextTimeReleaseCore/Resources/Notices/
+
+Noto Serif SC title font subset: Copyright 2012 Google Inc.,
+SIL Open Font License 1.1. See ios/NextTime/App/Fonts/.
+
+The store-distributed cat artwork and developer avatar are not included.
+NextTime and Solar42 names do not grant trademark rights or endorsement.
+User-imported content is not licensed by this repository.

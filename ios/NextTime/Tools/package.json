@@ -1,0 +1,15 @@
+{
+  "dependencies": {
+    "whatwg-url": "14.2.0"
+  },
+  "name": "nexttime-ios-tools",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
