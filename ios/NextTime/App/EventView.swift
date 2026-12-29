@@ -25,7 +25,7 @@ struct EventView: View {
     private func detail(_ event: Event) -> some View {
         List {
             Section {
-                JournalDetailHeading(label: "演出回忆", title: event.fields.title, metadata: eventSubtitle(event.fields))
+                JournalTicket.memory(event)
             }
             .journalCardRow()
             Section {
@@ -45,7 +45,7 @@ struct EventView: View {
                             Label("查看关联演出档案", systemImage: "archivebox")
                         }
                     } else {
-                        Label("档案的历史快照", systemImage: "archivebox").font(.footnote)
+                        Label(store.catalogRecords[reference.dataset] == nil ? "档案的历史快照" : "目录已移除 · 已保留本机快照", systemImage: "archivebox").font(.footnote)
                     }
                 }
             }
@@ -75,9 +75,18 @@ struct EventView: View {
             }
             Section("个人备忘") {
                 Button { editingNote = true } label: {
-                    Text(event.note.isEmpty ? "添加备忘" : event.note).foregroundStyle(event.note.isEmpty ? .secondary : .primary).frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .top) {
+                        Text(event.note.isEmpty ? "添加备忘" : event.note)
+                            .foregroundStyle(event.note.isEmpty ? JournalPalette.muted : JournalPalette.ink)
+                            .lineLimit(6).lineSpacing(6).multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "pencil").accessibilityHidden(true)
+                    }
+                    .padding(12).background(NotePaper()).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain).accessibilityHint("轻点查看和编辑完整备忘")
             }
+            .journalCardRow()
             Section("片段时间线") {
                 ForEach(event.fragments) { fragment in
                     NavigationLink {
@@ -146,7 +155,7 @@ struct EventView: View {
             }
         }
         .sheet(isPresented: $editing) {
-            FieldEditor(title: event.catalogReference == nil ? "编辑演出" : "编辑私人字段", initial: event.fields) { fields in
+            FieldEditor(history: store.journal.events, title: event.catalogReference == nil ? "编辑演出" : "编辑私人字段", initial: event.fields) { fields in
                 store.update(eventID) { $0.fields = fields; $0.revision = newID() }
                 return store.error == nil
             }
@@ -199,7 +208,10 @@ struct FragmentView: View {
                     Text(fragment.stage.title).font(.caption).foregroundStyle(.secondary)
                     if !fragment.occurrence.isEmpty { Text(fragment.occurrence) }
                     if !fragment.place.isEmpty { Text(fragment.place) }
-                    if !fragment.text.isEmpty { Text(fragment.text).textSelection(.enabled) }
+                    if let link = VideoLink.parse(fragment.text), link.url == fragment.text, let url = webURL(link.url) {
+                        if !fragment.title.isEmpty { Text(fragment.title).textSelection(.enabled) }
+                        Link("在 B 站打开视频", destination: url)
+                    } else if !fragment.text.isEmpty { Text(fragment.text).textSelection(.enabled) }
                     Button("编辑片段") { editing = fragment }
                 }
                 Section("素材") {
@@ -222,13 +234,36 @@ struct FragmentView: View {
     }
 }
 
+private struct NotePaper: View {
+    @Environment(\.journalPalette) private var palette
+    @ScaledMetric private var spacing: CGFloat = 27
+    var body: some View {
+        Canvas { context, size in
+            var lines = Path()
+            for y in stride(from: spacing + 7, to: size.height, by: spacing) {
+                lines.move(to: CGPoint(x: 12, y: y))
+                lines.addLine(to: CGPoint(x: size.width - 12, y: y))
+            }
+            context.stroke(lines, with: .color(palette.accent.opacity(0.15)), lineWidth: 0.7)
+        }
+        .background(palette.surface, in: .rect(cornerRadius: 12))
+        .accessibilityHidden(true)
+    }
+}
+
 private struct NoteEditor: View {
     @State var note: String
     let save: (String) -> Bool
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
-            TextEditor(text: $note).padding().accessibilityLabel("个人备忘")
+            TextEditor(text: $note).lineSpacing(6).scrollContentBackground(.hidden)
+                .padding(8).background(NotePaper()).padding().accessibilityLabel("个人备忘")
+                .overlay(alignment: .bottom) {
+                    if note.unicodeScalars.count > 100_000 {
+                        Text("备忘最多 10 万个字符，请精简后保存。").font(.footnote).foregroundStyle(.red).padding().background(.bar)
+                    }
+                }
                 .navigationTitle("个人备忘").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }

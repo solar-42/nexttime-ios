@@ -19,7 +19,7 @@ struct MediaRows: View {
                     Button {
                         viewer = ViewingAsset(name: asset.name, url: store.localURL(asset), video: asset.isVideo)
                     } label: {
-                        Label(asset.name, systemImage: asset.isVideo ? "play.rectangle" : "photo")
+                        LocalMediaLabel(asset: asset, url: store.localURL(asset))
                     }
                     .contextMenu {
                         if fragmentID != nil { Button("移到待整理") { move(use, to: nil) } }
@@ -86,5 +86,55 @@ struct AssetViewer: View {
         }
         .task { if asset.video { player = AVPlayer(url: asset.url) } }
         .onDisappear { player?.pause() }
+    }
+}
+
+struct LocalMediaLabel: View {
+    let asset: Asset
+    let url: URL
+
+    var body: some View {
+        HStack(spacing: 12) {
+            MediaThumbnail(url: url, video: asset.isVideo)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(asset.name).foregroundStyle(JournalPalette.ink).lineLimit(2)
+                let size = ByteCountFormatter.string(fromByteCount: asset.bytes, countStyle: .file)
+                Text([asset.playbackTime, size].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).monospacedDigit().foregroundStyle(JournalPalette.muted)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct MediaThumbnail: View {
+    let url: URL, video: Bool
+    var side: CGFloat = 58
+    @Environment(\.journalPalette) private var palette
+    @State private var thumbnail: CGImage?
+
+    var body: some View {
+        ZStack {
+            if let thumbnail {
+                Image(decorative: thumbnail, scale: 1).resizable().scaledToFill()
+            } else {
+                Image(systemName: video ? "play.rectangle" : "photo").foregroundStyle(palette.accent)
+            }
+        }
+        .frame(width: side, height: side).background(palette.soft).clipped()
+        .overlay {
+            if video, thumbnail != nil {
+                Image(systemName: "play.fill").font(.caption).foregroundStyle(.white)
+                    .padding(7).background(.black.opacity(0.55), in: Circle())
+            }
+        }
+        .padding(3).padding(.bottom, 4).background(palette.surface)
+        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(JournalPalette.line))
+        .accessibilityElement(children: .ignore).accessibilityLabel(video ? "视频" : "照片")
+        .task(id: url, priority: .utility) {
+            thumbnail = nil
+            let image = await MediaProcessor.thumbnail(url, video: video)
+            if !Task.isCancelled { thumbnail = image }
+        }
     }
 }

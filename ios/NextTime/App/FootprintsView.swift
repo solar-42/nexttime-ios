@@ -7,17 +7,14 @@ struct FootprintsView: View {
     let store: Store
     @State private var showingMap = false
     @State private var selected: VenuePin?
-    private var offline: [Event] { store.journal.events.filter { $0.flags.offline }.sorted { $0.fields.date > $1.fields.date } }
-    private var groups: [String: [Event]] { Dictionary(grouping: offline) { $0.fields.city.nonEmpty ?? "未记录城市" } }
     var body: some View {
-        let pins = venuePins()
+        let summary = store.journal.footprints
+        let offline = summary.offline, groups = summary.cities
+        let pins = venuePins(offline)
         let missingCount = offline.count - pins.reduce(0) { $0 + $1.events.count }
         GeometryReader { geometry in
             List {
-                if let image = store.banners[.footprints] {
-                    JournalBannerHeader(title: "足迹", subtitle: "倒数 计时，怎样相见才能更有意思", image: image, actions: headerActions)
-                        .journalCardRow()
-                }
+                JournalListHeader(page: .footprints, image: store.banners[.footprints], actions: headerActions)
 
                 if showingMap {
                     JournalMap(pins: pins.map(\.mapPin), missingCount: missingCount,
@@ -26,19 +23,19 @@ struct FootprintsView: View {
                         .journalCardRow()
                 } else {
                     Section {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 20) { totals }
-                            VStack(alignment: .leading, spacing: 12) { totals }
+                        VStack(alignment: .leading, spacing: 12) {
+                            JournalAdaptiveRow { totals(summary) }
+                            Divider()
+                            Text("线上看过 \(store.journal.onlineCount) 场，不计入线下足迹。")
+                                .font(.footnote).foregroundStyle(JournalPalette.muted)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(18)
                         .journalCard()
-                        .padding(20)
                     }.journalCardRow()
                     if offline.isEmpty {
                         Section {
                             JournalEmptyCard(title: "现场足迹会出现在这里", message: "在演出详情标记「线下看过」，即可加入足迹。", icon: "mappin") {}
-                                .padding(.horizontal, 20)
                         }.journalCardRow()
                     }
                     if missingCount > 0 {
@@ -65,7 +62,7 @@ struct FootprintsView: View {
                 }
             }.journalBrowseList()
         }
-        .journalTabTitle("足迹", subtitle: "倒数 计时，怎样相见才能更有意思", banner: store.banners[.footprints]) { headerActions }
+        .journalTabTitle("足迹", subtitle: BannerPage.footprints.subtitle, banner: store.banners[.footprints]) { headerActions }
         .sheet(item: $selected) { pin in
             NavigationStack {
                 List {
@@ -82,26 +79,29 @@ struct FootprintsView: View {
     }
 
     @ViewBuilder private var headerActions: some View {
-            Button { showingMap.toggle() } label: {
-                Label(showingMap ? "列表" : "地图", systemImage: showingMap ? "list.bullet" : "map")
-            }
+        Button { showingMap.toggle() } label: {
+            Label(showingMap ? "列表" : "地图", systemImage: showingMap ? "list.bullet" : "map")
+        }
     }
 
-    @ViewBuilder private var totals: some View {
-        total("线下看过", count: store.journal.offlineCount)
-        total("线上看过", count: store.journal.onlineCount)
+    @ViewBuilder private func totals(_ summary: Footprints) -> some View {
+        total("线下场次", count: summary.offline.count, unit: "场")
+        total("到访城市", count: summary.cityCount, unit: "座")
+        total("陪伴年份", count: summary.yearCount, unit: "年")
     }
 
-    private func total(_ label: String, count: Int) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("\(count) 场").font(.title2.bold()).monospacedDigit().foregroundStyle(palette.accent)
+    private func total(_ label: String, count: Int, unit: String) -> some View {
+        VStack(spacing: 4) {
+            Text("\(count)").font(.system(.largeTitle, design: .serif, weight: .semibold)).monospacedDigit().foregroundStyle(palette.accent)
             Text(label).font(.subheadline).foregroundStyle(JournalPalette.muted)
         }
+        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(.center)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label)，\(count) 场")
+        .accessibilityLabel("\(label)，\(count) \(unit)")
     }
 
-    private func venuePins() -> [VenuePin] {
+    private func venuePins(_ offline: [Event]) -> [VenuePin] {
         var pins: [String: VenuePin] = [:]
         for event in offline {
             let source = event.catalogReference?.record["data"] as? JSONObject ??

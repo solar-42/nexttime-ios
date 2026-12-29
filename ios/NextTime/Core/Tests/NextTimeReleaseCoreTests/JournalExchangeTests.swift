@@ -112,6 +112,37 @@ final class JournalExchangeTests: XCTestCase {
         XCTAssertTrue((copiedBody["memories"] as! [JSONObject]).isEmpty)
         XCTAssertEqual(try Data(contentsOf: copy.blob(partition: "private", digest: digest)),
                        try Data(contentsOf: original.blob(partition: "private", digest: digest)))
+
+        journal.put(event)
+        let backup = try journal.libraryPackage(selection: .all)
+        let file = artifacts.appendingPathComponent("swift-library-with-public-photo.nexttime")
+        try backup.write(to: file) { original.blob(partition: "private", digest: $0) }
+        let verified = try NextTimeArchive.read(file, staging: artifacts.appendingPathComponent("public-photo-staging"))
+        var restored = Journal()
+        let result = try restored.importLibrary(extractPrivate(verified.manifest["content"] as! JSONObject), mode: .restore)
+        XCTAssertEqual(result.restored, 1); XCTAssertTrue(restored.assets.isEmpty)
+        let saved = try XCTUnwrap(restored.events.first)
+        XCTAssertEqual(saved.importedEventMedia.first?["blobSha256"] as? String, digest)
+        XCTAssertTrue(saved.importedEventBody.rows("memories").isEmpty)
+        // The v3 source also included an unrelated baseline. Only keep the event and image references.
+        let imageRef = try XCTUnwrap((asset["publicSource"] as? JSONObject)?["reference"] as? JSONObject)
+        let eventRef = try XCTUnwrap(originalEvent["publicRef"] as? JSONObject)
+        let snapshots = saved.importedEventBody.rows("publicSnapshots")
+        XCTAssertEqual(snapshots.count, 2)
+        for ref in [imageRef, eventRef] {
+            let matches: (JSONObject) -> Bool = { ($0["reference"] as? NSDictionary)?.isEqual(to: ref) == true }
+            let actual = try XCTUnwrap(snapshots.first(where: matches))
+            let expected = try XCTUnwrap(body.rows("publicSnapshots").first(where: matches))
+            XCTAssertEqual(try actual.serialized(), try expected.serialized())
+        }
+        XCTAssertEqual(try saved.importedEventMedia.first?.serialized(), try asset.serialized())
+        var options = LibraryOptions(); options.media = false
+        let redacted = try restored.libraryPackage(selection: .all, options: options)
+        XCTAssertEqual(redacted.mediaCount, 0)
+        let stripped = extractPrivate(try NextTimeArchive.object(redacted.manifest)["content"] as! JSONObject)["content"] as! JSONObject
+        XCTAssertEqual(stripped.rows("publicSnapshots").count, 1)
+        XCTAssertEqual(try (stripped.rows("publicSnapshots").first?["reference"] as? JSONObject)?.serialized(), try eventRef.serialized())
+        XCTAssertFalse(String(decoding: redacted.manifest, as: UTF8.self).contains(digest))
     }
 
     func testDifferentFragmentSelectionsConflictOnlyWhenSharedContentsChange() throws {

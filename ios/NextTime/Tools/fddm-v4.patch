@@ -1,0 +1,193 @@
+diff --git a/scripts/lib/catalog.mjs b/scripts/lib/catalog.mjs
+index 826a7e4..bc50e9f 100644
+--- a/scripts/lib/catalog.mjs
++++ b/scripts/lib/catalog.mjs
+@@ -16,6 +16,8 @@ export const sorted = records => [...records].sort((a,b)=>a.id < b.id ? -1 : a.i
+ export const stateHash = records => hash(sorted(records).map(r=>`${r.id}\t${recordHash(r)}\n`).join(''));
+ const ajv=new Ajv({allErrors:true,strict:false});addFormats(ajv);
+ for(const file of ['v1/record','v1/protocol','v2/record','v2/protocol','v3/protocol','nexttime/content-v1','nexttime/package-v2','nexttime/content-v2','nexttime/package-v2-content-v2','nexttime/public-partition-v1','nexttime/private-partition-v1','nexttime/content-v3','nexttime/package-v2-content-v3','client/public-media-cache-v1']) ajv.addSchema(parseJson(readFileSync(new URL(`../../schemas/${file}.schema.json`,import.meta.url))));
++import {addV4} from './schema-v4.mjs';
++addV4(ajv);
+ export function validateSchema(value,id=`urn:fddm:schema:v${value?.schemaVersion}:record`) {
+   const validate=ajv.getSchema(id); if(!validate) throw new Error(`Unknown schema ${id}`);
+   if(!validate(value)) throw new Error(`Schema validation failed: ${ajv.errorsText(validate.errors,{separator:'; '})}`);
+diff --git a/scripts/lib/nexttime-media.mjs b/scripts/lib/nexttime-media.mjs
+index c9cf679..e3670cc 100644
+--- a/scripts/lib/nexttime-media.mjs
++++ b/scripts/lib/nexttime-media.mjs
+@@ -29,8 +29,8 @@ export function projectPublicMedia(records,ownerId,{releaseVersion,variant='disp
+   return {assets,publicMedia,coverAssetId,publicSnapshots:[...snapshots.values()].sort((a,b)=>a.record.id.localeCompare(b.record.id)),links};
+ }
+
+-export function validatePublicMediaContent(content) {
+-  validateSchema(content,'urn:nexttime:schema:content:v2');
++export function validatePublicMediaContent(content,version=3) {
++  validateSchema(content,version===4?'urn:nexttime:schema:private-content:v4':'urn:nexttime:schema:content:v2');
+   const snapshots=new Map(),assets=new Map();
+   for(const snapshot of content.publicSnapshots) {
+     const {reference:ref,record}=snapshot,key=jcs(ref);
+diff --git a/scripts/lib/nexttime-package.mjs b/scripts/lib/nexttime-package.mjs
+--- a/scripts/lib/nexttime-package.mjs
++++ b/scripts/lib/nexttime-package.mjs
+@@ -33,11 +33,11 @@ function legacyPrivate(manifest) {
+  return {format:'nexttime.private-partition',schemaVersion:1,scope:manifest.scope,rootEventIds:structuredClone(manifest.rootEventIds),content};
+ }
+ function validateManifest(m) {
+- if(m?.containerVersion!==2 || ![1,2,3].includes(m.contentSchemaVersion))throw new Error('Unsupported NextTime container/content version');
++ if(m?.containerVersion!==2 || ![1,2,3,4].includes(m.contentSchemaVersion))throw new Error('Unsupported NextTime container/content version');
+  const schema=m.contentSchemaVersion===1?'urn:nexttime:schema:package:v2':`urn:nexttime:schema:package:v2:content:v${m.contentSchemaVersion}`;
+  validateSchema(m,schema);
+  if(m.contentSha256!==hash(jcs(m.content)))throw new Error('Content hash mismatch');
+- if(m.contentSchemaVersion===3) {
++ if(m.contentSchemaVersion>=3) {
+   validatePartitionedContent(m.content);
+   if(m.scope!==partitionScope(m.content))throw new Error('Package scope/partitions mismatch');
+   if(jcs(m.partitionsSha256)!==jcs(partitionHashes(m.content)))throw new Error('Partition hash mismatch');
+@@ -62,7 +62,7 @@ export function inspectPackage(file) {
+   const total=16+length+manifest.entries.reduce((n,e)=>n+e.bytes,0)+32;
+   if(total!==size || total>LIMITS.package)throw new Error('Package length mismatch or trailing bytes');
+   const all=createHash('sha256');all.update(header);all.update(raw);let offset=16+length;
+-  const images=new Map((manifest.contentSchemaVersion===3 && manifest.content.public?collectMediaFiles(manifest.content.public.records):[]).map(f=>[f.sha256,f]));
++  const images=new Map((manifest.contentSchemaVersion>=3 && manifest.content.public?collectMediaFiles(manifest.content.public.records):[]).map(f=>[f.sha256,f]));
+   const entries=[];
+   for(const e of manifest.entries) {
+    const digest=createHash('sha256'),image=e.partition==='public'?images.get(e.sha256):null,parts=[];
+@@ -72,7 +72,7 @@ export function inspectPackage(file) {
+    entries.push({...e,offset});offset+=e.bytes;
+   }
+   if(!all.digest().equals(readExact(fd,32,offset)))throw new Error('Package footer hash mismatch');
+-  return {manifest,entries,legacy:manifest.contentSchemaVersion!==3};
++  return {manifest,entries,legacy:manifest.contentSchemaVersion<3};
+  }finally{closeSync(fd);}
+ }
+ export async function verifyPackage(file) {return inspectPackage(file);}
+@@ -94,7 +94,7 @@ function copyBlob(entry,source,out,consume=()=>{}) {
+ }
+ function publish(content,out,sources,{packageId=randomUUID(),createdAt=new Date().toISOString()}={}) {
+  validatePartitionedContent(content);
+- const manifest={format:'nexttime.package',containerVersion:2,contentSchemaVersion:3,packageId,createdAt,generator:{name:'fddm-nexttime',version:'1.0.0'},scope:partitionScope(content),partitionsSha256:partitionHashes(content),contentSha256:hash(jcs(content)),content,entries:expectedEntries(content)};
++ const manifest={format:'nexttime.package',containerVersion:2,contentSchemaVersion:content.schemaVersion,packageId,createdAt,generator:{name:'fddm-nexttime',version:'1.0.0'},scope:partitionScope(content),partitionsSha256:partitionHashes(content),contentSha256:hash(jcs(content)),content,entries:expectedEntries(content)};
+  validateManifest(manifest);const json=Buffer.from(jcs(manifest));
+  if(json.length>LIMITS.manifest || 16+json.length+manifest.entries.reduce((n,e)=>n+e.bytes,0)+32>LIMITS.package)throw new Error('Package or manifest exceeds byte limit');
+  const target=resolve(out);if(!target.endsWith('.nexttime'))throw new Error('Output must use .nexttime extension');if(present(target))throw new Error('Output already exists');
+@@ -108,8 +108,8 @@ function publish(content,out,sources,{packageId=randomUUID(),createdAt=new Date(
+   inspectPackage(temporary);linkSync(temporary,target);return manifest;
+  }finally {if(fd!==undefined)closeSync(fd);rmSync(temporary,{force:true});}
+ }
+-export async function packPackage({records=null,privatePartition=null,publicMediaRoot,privateMediaRoot,out,packageId,createdAt}) {
+- const content={format:'nexttime.content',schemaVersion:3,public:records===null?null:makePublicPartition(records),private:privatePartition===null?null:structuredClone(privatePartition)};
++export async function packPackage({version=3,datasetId="fddm",records=null,privatePartition=null,publicMediaRoot,privateMediaRoot,out,packageId,createdAt}) {
++ const content={format:'nexttime.content',schemaVersion:version,public:records===null?null:{...makePublicPartition(records),datasetId},private:privatePartition===null?null:structuredClone(privatePartition)};
+  validatePartitionedContent(content);const sources=new Map();
+  if(content.public)for(const f of collectMediaFiles(content.public.records))sources.set(`public/${f.sha256}`,blobSource(publicMediaRoot,f.path));
+  if(content.private)for(const e of expectedEntries({public:null,private:content.private}))sources.set(entryKey(e),blobSource(privateMediaRoot,privateMediaPath(e.sha256)));
+diff --git a/scripts/lib/nexttime-partitions.mjs b/scripts/lib/nexttime-partitions.mjs
+index 1f6bc8e..0002a18 100644
+--- a/scripts/lib/nexttime-partitions.mjs
++++ b/scripts/lib/nexttime-partitions.mjs
+@@ -3,6 +3,7 @@ import {validateSchema,validateRecords,stateHash,sorted,hash,jcs} from './catalo
+ import {collectMediaFiles} from './media.mjs';
+ import {validatePublicMediaContent} from './nexttime-media.mjs';
+
++import {checkChapters} from './schema-v4.mjs';
+ export const LIMITS=Object.freeze({manifest:16*1024*1024,package:4*1024**3,blob:2*1024**3,entries:20000,events:2000,memories:5000,fragments:100000});
+ export const privateMediaPath=sha=>{if(!/^[0-9a-f]{64}$/.test(sha))throw new Error('Invalid blob hash');return `media/sha256/${sha.slice(0,2)}/${sha}`;};
+ export const partitionScope=content=>content.public?(content.private?'combined':'public_catalog'):'private_content';
+@@ -24,14 +25,19 @@ function privateFiles(content) {
+  }
+  return [...files.values()].map(x=>x.entry).sort((a,b)=>a.sha256.localeCompare(b.sha256));
+ }
+-export function validatePrivatePartition(partition) {
+- validateSchema(partition,'urn:nexttime:schema:private-partition:v1');
++export function validatePrivatePartition(partition,version=3) {
++ validateSchema(partition,version===4?'urn:nexttime:schema:private-partition:v2':'urn:nexttime:schema:private-partition:v1');
+  const c=partition.content;
+  if(c.events.length>LIMITS.events || c.memories.length>LIMITS.memories || c.assets.length>LIMITS.entries || c.memories.reduce((n,m)=>n+m.fragments.length,0)>LIMITS.fragments)throw new Error('Private content exceeds object limit');
+  const entries=privateFiles(c);
+  // Reuse existing scope restrictions, preserving legacy scope semantics.
+- validateSchema({format:'nexttime.package',containerVersion:2,contentSchemaVersion:2,packageId:'00000000-0000-4000-8000-000000000000',createdAt:'2026-11-30T00:00:00Z',generator:{name:'validator',version:'1'},scope:partition.scope,rootEventIds:partition.rootEventIds,content:c,contentSha256:hash(jcs(c)),entries},'urn:nexttime:schema:package:v2:content:v2');
+- validatePublicMediaContent(c);
++ validateSchema({format:'nexttime.package',containerVersion:2,contentSchemaVersion:2,packageId:'00000000-0000-4000-8000-000000000000',createdAt:'2026-11-30T00:00:00Z',generator:{name:'validator',version:'1'},scope:partition.scope,rootEventIds:partition.rootEventIds,content:c,contentSha256:hash(jcs(c)),entries},version===4?'urn:nexttime:schema:private-package:v4':'urn:nexttime:schema:package:v2:content:v2');
++ validatePublicMediaContent(c,version);
++ if(version===4) for(const a of c.assets){
++  if((a.kind==='audio')!==a.mimeType.startsWith('audio/'))throw new Error('Invalid audio MIME');
++  if(a.chapters && a.kind==='photo')throw new Error('Photo cannot have chapters');
++  checkChapters(a.chapters,a.durationMs);
++ }
+  const authors=unique(c.authors,'author'),events=unique(c.events,'event'),memories=unique(c.memories,'memory');unique(c.overrides,'override');
+  const roots=new Set(partition.rootEventIds);
+  if(roots.size!==events.size || [...events.keys()].some(id=>!roots.has(id)))throw new Error('Root event IDs must match exported events');
+@@ -67,12 +73,17 @@ export function expectedEntries(content) {
+  if(entries.length>LIMITS.entries)throw new Error('Too many package entries');return entries;
+ }
+ export function validatePartitionedContent(content) {
+- validateSchema(content,'urn:nexttime:schema:content:v3');
++ validateSchema(content,content.schemaVersion===4?'urn:nexttime:schema:content:v4':'urn:nexttime:schema:content:v3');
+  if(content.public) {
+   const p=content.public;validateRecords(p.records);
++  const recordings=new Set(p.records.filter(r=>r.kind==='recording').map(r=>r.id));
++  for(const r of p.recordingChapters??[]){
++   if(!recordings.has(r.recordingId)) throw new Error('Unknown recording');
++   checkChapters(r.chapters);
++  }
+   if(p.recordSetSha256!==stateHash(p.records))throw new Error('Public record set hash mismatch');
+   if(jcs(p.records)!==jcs(sorted(p.records)))throw new Error('Public records must be sorted by ID');
+  }
+- if(content.private)validatePrivatePartition(content.private);
++ if(content.private)validatePrivatePartition(content.private,content.schemaVersion);
+  expectedEntries(content);return content;
+ }
+diff --git a/scripts/lib/schema-v4.mjs b/scripts/lib/schema-v4.mjs
+new file mode 100644
+index 0000000..246c6cd
+--- /dev/null
++++ b/scripts/lib/schema-v4.mjs
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: Apache-2.0
++// Derive distinct schemas so v1–v3 readers never silently accept new fields.
++export function addV4(ajv) {
++ const prefix='urn:nexttime:schema:';
++ const dataset={type:'string',pattern:'^[a-z0-9][a-z0-9._-]{0,95}$'};
++ const audio=['audio/mp4','audio/mpeg','audio/wav','audio/flac'];
++ const ms={type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER};
++ const chapters={type:'array',maxItems:5000,items:{type:'object',additionalProperties:false,
++  required:['title','startMs'],properties:{title:{type:'string',minLength:1,maxLength:300},startMs:ms,endMs:ms,
++   setlistId:{$ref:'urn:fddm:schema:v1:record#/$defs/uuid'}}}};
++ function derive(from,to,edit) {
++  const copy=JSON.parse(JSON.stringify(ajv.getSchema(prefix+from).schema));
++  copy.$id=prefix+to; edit(copy,copy.properties); ajv.addSchema(copy);
++ }
++ derive('content:v2','private-content:v4',s=>{
++  s.$defs.publicRef.properties.datasetId=dataset;
++  const a=s.$defs.asset.properties;
++  a.kind.enum.push('audio'); a.mimeType.enum.push(...audio);
++  a.sourceTag={enum:['personal','poster','reference']}; a.chapters=chapters;
++ });
++ derive('package:v2:content:v2','private-package:v4',(s,p)=>{
++  p.content.$ref=prefix+'private-content:v4';s.$defs.entry.properties.mimeType.enum.push(...audio);
++ });
++ derive('private-partition:v1','private-partition:v2',(_,p)=>{
++  p.content.$ref=prefix+'private-content:v4';
++  p.exporterId={$ref:'urn:fddm:schema:v1:record#/$defs/uuid'};
++ });
++ derive('public-partition:v1','public-partition:v2',(_,p)=>{
++  p.datasetId=dataset;
++  p.recordingChapters={type:'array',maxItems:10000,items:{type:'object',additionalProperties:false,
++   required:['recordingId','bv','page','chapters'],properties:{recordingId:{$ref:'urn:fddm:schema:v1:record#/$defs/uuid'},
++   bv:{type:'string',pattern:'^BV[A-Za-z0-9]{10}$'},page:{type:'integer',minimum:1},chapters}}};
++ });
++ derive('content:v3','content:v4',(_,p)=>{
++  p.schemaVersion.const=4;
++  for(const key of ['public','private']) p[key].anyOf[0].$ref=prefix+key+'-partition:v2';
++ });
++ derive('package:v2:content:v3','package:v2:content:v4',(_,p)=>{
++  p.contentSchemaVersion.const=4;p.content.$ref=prefix+'content:v4';p.entries.items.properties.mimeType.enum.push(...audio);
++ });
++}
++
++export function checkChapters(items=[],duration) {
++ for(const [i,c] of items.entries()) {
++  const limit=items[i+1]?.startMs ?? duration ?? Number.MAX_SAFE_INTEGER;
++  if(c.startMs>=limit || (c.endMs!=null && (c.endMs<=c.startMs || c.endMs>limit))) throw new Error('Invalid chapter range');
++ }
++}

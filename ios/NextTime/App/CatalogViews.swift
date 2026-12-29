@@ -5,6 +5,7 @@ struct CatalogView: View {
     let store: Store, importFile: () -> Void
     @State private var filters = CatalogBrowseFilters()
     @State private var showingMap = false
+    @State private var favoritesOnly = false
     @State private var selectedVenue: CatalogVenue?
 
     private var sections: [Catalog] { store.journal.catalogs.sorted { $0.dataset < $1.dataset } }
@@ -12,36 +13,57 @@ struct CatalogView: View {
     var body: some View {
         let catalogs = sections
         let entries = catalogs.flatMap { (store.catalogRecords[$0.dataset] ?? []).compactMap(\.browseEntry) }
+        let favorites = store.journal.library.favorites
+        let keys = Set(favorites.map(\.key))
+        let missing = favorites.filter { ref in
+            !(store.catalogRecords[ref.dataset] ?? []).contains { $0.id == ref.recordID && $0.kind == "event" }
+        }
         let query = JournalSearch(filters.search)
         let options = filters.options(in: entries)
         let results = catalogs.compactMap { catalog -> (catalog: Catalog, events: [Record])? in
             let events = (store.catalogRecords[catalog.dataset] ?? []).filter {
-                $0.browseEntry?.matches(query: query, year: filters.year, place: filters.place, type: filters.type) ?? false
-            }.sorted { ($0.fields.date, $0.fields.title, $0.id) > ($1.fields.date, $1.fields.title, $1.id) }
+                (!favoritesOnly || keys.contains($0.catalogMapID)) &&
+                $0.browseEntry?.matches(query: query, year: filters.year, artist: filters.artist, city: filters.city) == true
+            }
             return events.isEmpty ? nil : (catalog, events)
         }
-        let venues = catalogVenues(results.flatMap(\.events))
+        let matches = results.flatMap(\.events)
+        let venues = showingMap ? catalogVenues(matches) : []
+        let groups = timeline(matches)
         return GeometryReader { geometry in
             List {
-                if let image = store.banners[.catalog] {
-                    JournalBannerHeader(title: "演出", subtitle: "祝大家都能见到想见的人", image: image, actions: headerActions)
-                        .journalCardRow()
-                }
+                JournalListHeader(page: .catalog, image: store.banners[.catalog], actions: headerActions)
 
                 JournalBrowseHeading(
-                    searchPrompt: "搜索演出、地点或歌曲",
+                    searchPrompt: "搜索歌手、演出、地点或歌曲",
                     search: $filters.search
                 ) {
                     if !entries.isEmpty {
-                        JournalFilterRow {
+                        JournalAdaptiveRow {
+                            JournalFilterPicker(title: "歌手", options: options.artists, selection: $filters.artist)
                             JournalFilterPicker(title: "年份", options: options.years, selection: $filters.year)
-                            JournalFilterPicker(title: "地区", options: options.places, selection: $filters.place)
-                            JournalFilterPicker(title: "类型", options: options.types, selection: $filters.type)
+                            JournalFilterPicker(title: "城市", options: options.cities, selection: $filters.city)
                         }
-                        BrowseSummary(count: results.reduce(0) { $0 + $1.events.count }, hasFilters: filters.isActive, clear: clear)
+                        Toggle(isOn: $favoritesOnly) {
+                            Label("我的收藏（\(favorites.count)）", systemImage: favoritesOnly ? "heart.fill" : "heart")
+                        }
+                        BrowseSummary(count: matches.count, version: store.journal.officialCatalog?.version,
+                                      hasFilters: filters.isActive || favoritesOnly, clear: clear)
                     }
                 }
 
+                if !showingMap, !missing.isEmpty, !filters.isActive {
+                    Section("我的收藏 · 目录已移除") {
+                        ForEach(missing, id: \.key) { ref in
+                            HStack {
+                                JournalEventRow(fields: ref.fields, decoration: .date, detail: "本机快照")
+                                Button { store.change { $0.toggleFavorite(ref) } } label: {
+                                    Image(systemName: "heart.fill").frame(width: 44, height: 44)
+                                }.buttonStyle(.borderless).accessibilityLabel("取消收藏")
+                            }
+                        }
+                    }
+                }
                 if showingMap {
                     Section {
                         JournalMap(pins: venues.map(\.pin),
@@ -62,21 +84,18 @@ struct CatalogView: View {
                         JournalEmptyCard(title: "档案中没有演出", message: "已导入的资料没有可显示的演出记录。", icon: "archivebox") {}
                     }.journalCardRow()
                 } else {
-                    if results.isEmpty {
+                    if results.isEmpty && !(favoritesOnly && !missing.isEmpty && !filters.isActive) {
                         Section {
                             JournalEmptyCard(title: "没有符合条件的演出", message: "试试其他关键词或筛选条件。", icon: "magnifyingglass") {
                                 Button("清除筛选", action: clear).buttonStyle(JournalActionStyle())
                             }
                         }.journalCardRow()
                     }
-                    ForEach(results, id: \.catalog.id) { catalog, events in
-                        Section("用户导入 · \(catalog.dataset)") {
-                            ForEach(events) { event in
-                                if let entry = event.browseEntry {
-                                    NavigationLink { CatalogDetail(store: store, record: event) } label: {
-                                        JournalEventRow(fields: entry.displayFields, decoration: .date, detail: entry.type)
-                                    }.journalRow()
-                                }
+                    ForEach(groups, id: \.title) { group in
+                        Section(group.title) {
+                            ForEach(group.events, id: \.catalogMapID) { event in
+                                CatalogResultRow(store: store, record: event, favorite: keys.contains(event.catalogMapID))
+                                    .journalRow()
                             }
                         }
                     }
@@ -84,7 +103,7 @@ struct CatalogView: View {
             }
             .journalBrowseList()
         }
-        .journalTabTitle("演出", subtitle: "祝大家都能见到想见的人", banner: store.banners[.catalog]) { headerActions }
+        .journalTabTitle("演出", subtitle: BannerPage.catalog.subtitle, banner: store.banners[.catalog]) { headerActions }
         .scrollDismissesKeyboard(.interactively)
         .onChange(of: filters) { _, _ in filters.reconcile(in: entries) }
         .onChange(of: store.journal.catalogs) { _, _ in
@@ -127,8 +146,44 @@ struct CatalogView: View {
         }
     }
 
+    private func timeline(_ records: [Record]) -> [(title: String, events: [Record])] {
+        let today = Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+        let grouped = Dictionary(grouping: records) { record -> String in
+            let date = record.browseEntry?.displayFields.date ?? ""
+            if date.count == 10 && date >= today { return "即将到来" }
+            return date.isEmpty ? "日期待补充" : String(date.prefix(4)) + " 年"
+        }
+        let years = grouped.keys.filter { $0.hasSuffix(" 年") }.sorted(by: >)
+        return (["即将到来"] + years + ["日期待补充"]).compactMap { title in
+            guard let records = grouped[title] else { return nil }
+            return (title, records.sorted { lhs, rhs in
+                let a = lhs.browseEntry?.displayFields.date ?? "", b = rhs.browseEntry?.displayFields.date ?? ""
+                if a == b { return lhs.catalogMapID < rhs.catalogMapID }
+                return title == "即将到来" ? a < b : a > b
+            })
+        }
+    }
+
     private func clear() {
+        favoritesOnly = false
         filters = CatalogBrowseFilters()
+    }
+}
+
+private struct CatalogResultRow: View {
+    let store: Store, record: Record, favorite: Bool
+    var body: some View {
+        if let entry = record.browseEntry {
+            HStack(spacing: 4) {
+                NavigationLink { CatalogDetail(store: store, record: record) } label: {
+                    JournalEventRow(fields: entry.displayFields, decoration: .date,
+                                    detail: entry.artists.joined(separator: "、").nonEmpty ?? entry.type)
+                }
+                Button { store.toggleFavorite(record) } label: {
+                    Image(systemName: favorite ? "heart.fill" : "heart").frame(width: 44, height: 44)
+                }.buttonStyle(.borderless).accessibilityLabel(favorite ? "取消收藏" : "收藏")
+            }
+        }
     }
 }
 
@@ -151,8 +206,10 @@ struct CatalogDetail: View {
     var body: some View {
         List {
             Section {
-                JournalDetailHeading(label: "演出", title: record.fields.title, metadata: [eventSubtitle(record.browseEntry?.displayFields ?? record.fields), record.browseEntry?.type ?? ""]
-                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                JournalTicket(label: record.browseEntry?.artists.joined(separator: "、").nonEmpty ?? "演出",
+                              fields: record.browseEntry?.displayFields ?? record.fields,
+                              flags: store.journal.linkedEvent(dataset: record.dataset, recordID: record.id)?.flags,
+                              version: record.version, time: data["time"] as? JSONObject, category: record.browseEntry?.type)
             }
             .journalCardRow()
             Section {
@@ -172,7 +229,13 @@ struct CatalogDetail: View {
                 }
             }
             Section {
-                Button("从这场演出建立回忆") { adoptedID = store.adopt(record) }
+                let favorite = store.journal.library.favorites.contains { $0.key == record.catalogMapID }
+                Button { store.toggleFavorite(record) } label: {
+                    Label(favorite ? "取消收藏" : "收藏这场演出", systemImage: favorite ? "heart.fill" : "heart")
+                }
+                if let linked = store.journal.linkedEvent(dataset: record.dataset, recordID: record.id) {
+                    NavigationLink("查看我的回忆") { EventView(store: store, eventID: linked.id) }
+                } else { Button("从这场演出建立回忆") { adoptedID = store.adopt(record) } }
                 ForEach(store.journal.eventCandidates(for: record.fields).filter { $0.catalogReference == nil }) { event in
                     Button { selectedEvent = event } label: {
                         VStack(alignment: .leading) {
@@ -187,13 +250,18 @@ struct CatalogDetail: View {
             }
             if let entries = data["setlist"] as? [JSONObject], !entries.isEmpty {
                 Section("歌单") {
-                    ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                    ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
                         let parts = entry["parts"] as? [JSONObject] ?? []
-                        Text(parts.compactMap { part in
+                        let titles = parts.compactMap { part -> String? in
                             if let title = (part["title"] as? String) ?? (part["titleText"] as? String) { return title }
                             if let id = part["songId"] as? String { return records.first(where: { $0.id == id })?.data["title"] as? String }
                             return nil
-                        }.joined(separator: " / ").nonEmpty ?? "曲名待考")
+                        }.joined(separator: " / ").nonEmpty ?? "曲名待考"
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(String(format: "%02d", index + 1))
+                                .font(.subheadline.monospacedDigit()).foregroundStyle(JournalPalette.muted)
+                            Text(titles)
+                        }.accessibilityElement(children: .combine).journalRow()
                     }
                 }
             }

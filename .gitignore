@@ -27,3 +27,10 @@ private/
 secrets/
 artifacts/
 docs/app-store/
+# Verified public data is staged locally, not distributed in this source tree.
+/ios/NextTime/App/fddm-seed-*
+# Local About artwork, not part of the public source distribution.
+/ios/NextTime/App/Assets.xcassets/PrivateNextTimeBrand.imageset/
+/ios/NextTime/App/Assets.xcassets/PrivateSolar42Avatar.imageset/
+/ios/NextTime/App/Assets.xcassets/PrivateAppIcon.appiconset/
+/ios/NextTime/PrivateBrand.xcconfig

@@ -6,11 +6,17 @@ placeholder assets are offered under Apache License 2.0, except material with
 its own license notice.
 
 This repository includes an offline validator derived from solar-42/fddm,
-revision cf1cc397d716365845d173e34d2df0ff978e4bc5.
+development revision 64bca2094152058e19891ccc31a236d8eb3e86c9.
+Rebuild inputs: public fddm c2f5fc85a6de6c47f2f330c797b8e3d68256d137
+plus ios/NextTime/Tools/fddm-v4.patch (content v4 adaptations).
 Attribution: fddm contributors — https://github.com/solar-42/fddm
 The derivative bundles schemas, validator code and local JavaScriptCore bridges.
 Retain the license and attribution files under:
 ios/NextTime/Core/Sources/NextTimeReleaseCore/Resources/Notices/
+
+Optional public catalog: solar-42/fddm contributors, CC BY 4.0 for the
+original compilation only to the extent licensable. Third-party works retain
+their own terms. See THIRD_PARTY_NOTICES.md for credits and source links.
 
 Noto Serif SC title font subset: Copyright 2012 Google Inc.,
 SIL Open Font License 1.1. See ios/NextTime/App/Fonts/.

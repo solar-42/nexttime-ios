@@ -12,7 +12,11 @@ import UniformTypeIdentifiers
     var body: some Scene {
         WindowGroup {
             Group {
-                if store.loaded { RootView(store: store, incoming: incoming).id(store.resetGeneration) }
+                if store.loaded {
+                    RootView(store: store, incoming: incoming)
+                        .task { await store.refreshCatalog() }
+                        .id(store.resetGeneration)
+                }
                 else if let problem = store.startupError {
                     ContentUnavailableView {
                         Label("打开本地回忆失败", systemImage: "exclamationmark.circle")
@@ -28,7 +32,10 @@ import UniformTypeIdentifiers
                 do { try incoming.receive(url) }
                 catch { store.error = error.localizedDescription }
             }
-            .onChange(of: phase) { _, phase in if phase == .active, store.loaded { store.maintenance() } }
+            .onChange(of: phase) { _, phase in if phase == .active, store.loaded {
+                store.maintenance()
+                Task { await store.refreshCatalog() }
+            } }
         }
     }
 }

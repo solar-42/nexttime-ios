@@ -12,7 +12,7 @@ public enum ArchiveError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .damaged: "文件不完整，或内容与校验摘要不符。"
-        case .unsupported: "该版本的 .nexttime 文件不受支持。请选择 NTIME002 内容版本 3 的文件。"
+        case .unsupported: "该版本的 .nexttime 文件不受支持。请选择 NTIME002 内容版本 3 或 4 的文件。"
         case .space: "设备存储空间不足，请清理空间后重试。"
         case .invalid(let message): "文件内容不符合 NextTime 规范。\n\(message)"
         }
@@ -31,7 +31,7 @@ public struct VerifiedArchive: Sendable {
 public enum NextTimeArchive {
     private static let magic = Data("NTIME002".utf8)
     private static let manifestLimit = 16 * 1024 * 1024
-    private static let packageLimit: UInt64 = 4 * 1024 * 1024 * 1024
+    static let packageLimit: UInt64 = 4 * 1024 * 1024 * 1024
     private static let chunkSize = 1024 * 1024
 
     public static func object(_ data: Data) throws -> JSONObject {
@@ -49,13 +49,21 @@ public enum NextTimeArchive {
         return digest
     }
 
+    static func digests(_ values: [JSONObject]) throws -> [String] {
+        if values.isEmpty { return [] }
+        let raw = try JSONSerialization.data(withJSONObject: values)
+        guard let result = try run("digestJSONs", raw) as? [String], result.count == values.count else { throw ArchiveError.damaged }
+        return result
+    }
+
     public static func manifest(for content: JSONObject) throws -> Data {
         let date = ISO8601DateFormatter().string(from: Date())
         let envelope: JSONObject = ["content":content,"packageId":UUID().uuidString.lowercased(),"createdAt":date]
         let raw = try JSONSerialization.data(withJSONObject: envelope)
-        guard raw.count <= manifestLimit, let canonical = try run("createManifest", raw) as? String else { throw ArchiveError.damaged }
+        guard raw.count <= manifestLimit else { throw ArchiveError.invalid("回忆清单超过 16 MiB，请按年份分批导出。") }
+        guard let canonical = try run("createManifest", raw) as? String else { throw ArchiveError.damaged }
         let data = Data(canonical.utf8)
-        guard data.count <= manifestLimit else { throw ArchiveError.damaged }
+        guard data.count <= manifestLimit else { throw ArchiveError.invalid("回忆清单超过 16 MiB，请按年份分批导出。") }
         return data
     }
 
@@ -75,6 +83,13 @@ public enum NextTimeArchive {
             (image["sha256"] as? String).map { ($0, image) }
         }, uniquingKeysWith: { first, _ in first })
         let manifest = try object(data)
+        if let content = manifest["content"] as? JSONObject {
+            let body = (content["private"] as? JSONObject)?["content"] as? JSONObject
+            if (content["public"] as? JSONObject)?["recordingChapters"] != nil ||
+                (body?["assets"] as? [JSONObject] ?? []).contains(where: { $0["kind"] as? String == "audio" || $0["chapters"] != nil }) {
+                throw ArchiveError.invalid("此版本暂不支持音频或章节。请保留原文件，升级后再导入。")
+            }
+        }
         let entries = try blobs(manifest)
         guard size == 48 + length + entries.reduce(0, { $0 + $1.bytes }) else { throw ArchiveError.damaged }
         let fm = FileManager.default
@@ -107,7 +122,10 @@ public enum NextTimeArchive {
     }
 
     public static func write(content: JSONObject, to url: URL, asset: (String) throws -> URL) throws {
-        let data = try manifest(for: content)
+        try writeVerified(manifest: manifest(for: content), to: url, asset: asset)
+    }
+
+    static func writeVerified(manifest data: Data, to url: URL, progress: (Int) -> Void = { _ in }, asset: (String) throws -> URL) throws {
         let entries = try blobs(object(data))
         let bytes = entries.reduce(UInt64(48 + data.count)) { $0 + $1.bytes }
         guard bytes <= packageLimit else { throw ArchiveError.damaged }
@@ -122,15 +140,23 @@ public enum NextTimeArchive {
                     try output.write(contentsOf: part)
                     hash.update(data: part)
                 }
+                var written = UInt64(header.count + data.count), lastPercent = 0
                 for entry in entries {
+                    try Task.checkCancellation()
                     let input = try FileHandle(forReadingFrom: asset(entry.sha256))
                     defer { try? input.close() }
-                    try transfer(input, bytes: entry.bytes, to: output, digest: entry.sha256, all: &hash)
+                    try transfer(input, bytes: entry.bytes, to: output, digest: entry.sha256, all: &hash) { count in
+                        written += UInt64(count)
+                        let percent = Int(written * 100 / bytes)
+                        if percent > lastPercent { lastPercent = percent; progress(percent) }
+                    }
                     guard try input.read(upToCount: 1)?.isEmpty != false else { throw ArchiveError.damaged }
                 }
+                try Task.checkCancellation()
                 try output.write(contentsOf: Data(hash.finalize()))
                 try output.synchronize()
             }
+            progress(100)
         } catch {
             try? FileManager.default.removeItem(at: url)
             throw error
@@ -153,6 +179,8 @@ public enum NextTimeArchive {
         guard let entries = manifest["entries"] else { throw ArchiveError.damaged }
         return try JSONDecoder().decode([Entry].self, from: JSONSerialization.data(withJSONObject: entries))
     }
+
+    static func verifyCatalog(_ raw: Data) throws { _ = try run("verifyCatalog", raw) }
 
     private static func run(_ name: String, _ data: Data) throws -> Any {
         try autoreleasepool {
@@ -196,7 +224,7 @@ public enum NextTimeArchive {
         catch { try? file.close(); throw error }
     }
 
-    private static func transfer(_ input: FileHandle, bytes: UInt64, to output: FileHandle, digest: String, all: inout SHA256) throws {
+    private static func transfer(_ input: FileHandle, bytes: UInt64, to output: FileHandle, digest: String, all: inout SHA256, didWrite: (Int) -> Void = { _ in }) throws {
         var remaining = bytes
         var hash = SHA256()
         while remaining > 0 {
@@ -209,6 +237,7 @@ public enum NextTimeArchive {
                 try output.write(contentsOf: data)
             }
             remaining -= UInt64(count)
+            didWrite(count)
         }
         guard hash.finalize().map({ String(format: "%02x", $0) }).joined() == digest else { throw ArchiveError.damaged }
     }

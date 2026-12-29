@@ -78,6 +78,7 @@ public struct Event: Codable, Identifiable, Equatable, Sendable {
 
 public struct Asset: Codable, Identifiable, Equatable, Sendable {
     public var id = newID(), revision = newID(), created = timestamp()
+    public var sourceDigest: String?
     public var name: String, mime: String, digest: String
     public var bytes: Int64, width: Int?, height: Int?, durationMS: Int?
     public var attribution: [Data] = []
@@ -100,6 +101,8 @@ public struct CatalogReference: Codable, Equatable, Sendable {
 
 public struct Catalog: Codable, Identifiable, Equatable, Sendable {
     public var id: String { dataset }
+    public var version: Int?
+    public var releaseSummary: String?
     public var dataset: String, digest: String, raw: Data
     public init(dataset: String, digest: String, raw: Data) { self.dataset = dataset; self.digest = digest; self.raw = raw }
     public var records: [JSONObject] { (try? NextTimeArchive.object(raw)["records"] as? [JSONObject]) ?? [] }
@@ -119,18 +122,20 @@ public struct Received: Codable, Identifiable, Equatable, Sendable {
 }
 
 public struct MediaJob: Codable, Identifiable, Equatable, Sendable {
+    public var intake: Intake?
     public var id = newID(), name: String, isVideo: Bool, eventID: String, error: String?
     public init(name: String, isVideo: Bool, eventID: String) { self.name = name; self.isVideo = isVideo; self.eventID = eventID }
 }
 
 public struct Deleted: Codable, Identifiable, Equatable, Sendable {
     public var id = newID(), date = Date(), parentID: String, fragmentID: String? = nil
+    public var intake: Intake?
     public var event: Event? = nil, fragment: Fragment? = nil, use: MediaUse? = nil
     public init(parentID: String, fragmentID: String? = nil, event: Event? = nil, fragment: Fragment? = nil, use: MediaUse? = nil) {
         self.parentID = parentID; self.fragmentID = fragmentID; self.event = event; self.fragment = fragment; self.use = use
     }
     public var expires: Date { date.addingTimeInterval(30 * 24 * 60 * 60) }
-    public var name: String { event?.fields.title ?? fragment.map { $0.title.isEmpty ? $0.stage.title : $0.title } ?? "素材副本" }
+    public var name: String { intake?.title ?? event?.fields.title ?? fragment.map { $0.title.isEmpty ? $0.stage.title : $0.title } ?? "素材副本" }
 }
 
 public struct AuthorAvatar: Codable, Equatable, Sendable {
@@ -144,6 +149,7 @@ public struct Journal: Codable, Equatable, Sendable {
     public var authorAvatar: AuthorAvatar?
     public var events: [Event] = [], assets: [Asset] = [], catalogs: [Catalog] = [], received: [Received] = []
     public var deleted: [Deleted] = [], jobs: [MediaJob] = []
+    var libraryStorage: Library?
     public var knownExports: [String] = []
     public init() {}
     public func loadEvent(_ id: String) -> Event? { events.first { $0.id == id } }
@@ -152,14 +158,17 @@ public struct Journal: Codable, Equatable, Sendable {
         authorName = trimmed.isEmpty ? "听歌的人" : String(trimmed.prefix(20))
         authorAvatar = avatar
     }
-    public var offlineCount: Int { attendanceCount(events.filter { $0.flags.offline }) }
-    public var onlineCount: Int { attendanceCount(events.filter { $0.flags.online }) }
+    public var offlineCount: Int { attendedEvents(\.offline).count }
+    public var onlineCount: Int { attendedEvents(\.online).count }
+    public var footprints: Footprints { Footprints(attendedEvents(\.offline)) }
 
-    private func attendanceCount(_ attended: [Event]) -> Int {
-        Set(attended.map { event in
-            if let ref = event.catalogReference { return "catalog/\(ref.dataset)/\(ref.recordID)" }
-            return "local/\(event.id)"
-        }).count
+    private func attendedEvents(_ flag: KeyPath<Attendance, Bool>) -> [Event] {
+        var seen = Set<String>()
+        return events.filter { event in
+            guard event.flags[keyPath: flag] else { return false }
+            let key = event.catalogReference.map { "catalog/" + $0.key } ?? "local/" + event.id
+            return seen.insert(key).inserted
+        }
     }
 
     public func eventCandidates(for fields: Fields) -> [Event] {
@@ -185,15 +194,28 @@ public struct Journal: Codable, Equatable, Sendable {
         put(event)
     }
     public mutating func put(_ event: Event) {
+        if library.undo.contains(where: { $0.eventID == event.id }), loadEvent(event.id) != event { library.undo = [] }
+        storeAttachmentEvent(event)
+    }
+    // Attachment transactions record or unwind their own history; other edits invalidate it.
+    mutating func storeAttachmentEvent(_ event: Event) {
         if let i = events.firstIndex(where: { $0.id == event.id }) { events[i] = event }
         else { events.append(event) }
     }
     public mutating func remove(_ event: Event) {
+        if library.undo.contains(where: { $0.eventID == event.id }) { library.undo = [] }
         deleted.append(Deleted(parentID: event.id, event: event))
         events.removeAll { $0.id == event.id }
     }
     public mutating func restore(_ item: Deleted, asCopy: Bool = false) -> Bool {
-        if var event = item.event {
+        if let intake = item.intake {
+            guard !library.inbox.contains(where: { $0.id == intake.id }) else { return false }
+            if let url = intake.url, containsLink(url) { return false }
+            if let id = intake.assetID {
+                guard let asset = assets.first(where: { $0.id == id }), !hasActiveUse(Set(sameContent(as: asset).map(\.id))) else { return false }
+            }
+            library.inbox.append(intake)
+        } else if var event = item.event {
             let linked = event.catalogReference.flatMap { linkedEvent(dataset: $0.dataset, recordID: $0.recordID, excluding: event.id) }
             if loadEvent(event.id) != nil || linked != nil {
                 guard asCopy else { return false }
@@ -222,5 +244,22 @@ public struct Journal: Codable, Equatable, Sendable {
         }
         deleted.removeAll { $0.id == item.id }
         return true
+    }
+}
+
+/// The map, list and totals share one deduplicated set of in-person shows.
+public struct Footprints: Sendable {
+    public let offline: [Event], cities: [String: [Event]]
+    public let cityCount: Int, yearCount: Int
+
+    init(_ events: [Event]) {
+        offline = events.sorted { $0.fields.date > $1.fields.date }
+        let unknown = "未记录城市"
+        cities = Dictionary(grouping: offline) { event in
+            let city = event.fields.city.trimmingCharacters(in: .whitespacesAndNewlines)
+            return city.isEmpty || city == "线上" ? unknown : city
+        }
+        cityCount = cities.keys.filter { $0 != unknown }.count
+        yearCount = Set(offline.map(\.fields.year).filter { $0.count == 4 && (Int($0) ?? 0) > 0 }).count
     }
 }

@@ -110,3 +110,21 @@ final class CatalogBrowseTests: XCTestCase {
         XCTAssertFalse(missing.matches(query: JournalSearch("线上"), year: "", place: "", type: ""))
     }
 }
+
+extension CatalogBrowseTests {
+    func testArtistYearCityAndCollaborations() {
+        let names = ["first": "纸飞机", "guest": "青柠"]
+        let entries = [CatalogBrowseEntry(data: ["artistIds": ["first", "guest"], "time": ["date": "2026-01-01"],
+                                                 "location": ["region": "广东", "city": "深圳"]], artistNames: names),
+                       CatalogBrowseEntry(data: ["artistIds": ["first"], "time": ["date": "2025-02-03"],
+                                                 "location": ["region": "广东", "city": "广州"]], artistNames: names)]
+        var filters = CatalogBrowseFilters()
+        XCTAssertEqual(Set(filters.options(in: entries).artists), Set(names.values))
+        filters.artist = "青柠"; filters.year = "2025"; filters.city = "广州"
+        filters.reconcile(in: entries)
+        XCTAssertEqual(filters.artist, "青柠"); XCTAssertEqual(filters.year, ""); XCTAssertEqual(filters.city, "")
+        XCTAssertEqual(filters.options(in: entries).cities, ["深圳"])
+        XCTAssertTrue(entries[0].matches(query: JournalSearch("纸飞机"), year: "2026", artist: "青柠", city: "深圳"))
+        XCTAssertFalse(entries[1].matches(query: JournalSearch(""), year: "", artist: "青柠"))
+    }
+}

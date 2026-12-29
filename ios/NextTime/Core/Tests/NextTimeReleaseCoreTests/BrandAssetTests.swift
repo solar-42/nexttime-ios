@@ -13,12 +13,20 @@ final class BrandAssetTests: XCTestCase {
         let pbx = try String(contentsOf: project.appendingPathComponent("NextTime.xcodeproj/project.pbxproj"), encoding: .utf8)
         let notes = try String(contentsOf: project.appendingPathComponent("App/AppRelease.swift"), encoding: .utf8)
         let changelog = try String(contentsOf: project.appendingPathComponent("CHANGELOG.md"), encoding: .utf8)
-        XCTAssertTrue(generator.contains("'MARKETING_VERSION':'1.0.4'"))
-        XCTAssertTrue(generator.contains("'CURRENT_PROJECT_VERSION':'5'"))
-        XCTAssertEqual(pbx.components(separatedBy: "MARKETING_VERSION = 1.0.4;").count - 1, 2)
-        XCTAssertEqual(pbx.components(separatedBy: "CURRENT_PROJECT_VERSION = 5;").count - 1, 2)
-        XCTAssertTrue(notes.contains("Section(\"1.0.4 · 构建 5\")"))
-        XCTAssertTrue(changelog.contains("## 1.0.4（构建 5）"))
+        XCTAssertTrue(generator.contains("'MARKETING_VERSION':'1.1.0'"))
+        XCTAssertTrue(generator.contains("'CURRENT_PROJECT_VERSION':'6'"))
+        for bundle in ["cc.solar42.nexttime", "cc.solar42.nexttime.share"] {
+            let configurations = pbx.split(separator: "\n").filter { $0.contains("PRODUCT_BUNDLE_IDENTIFIER = \(bundle);") }
+            XCTAssertEqual(configurations.count, 2)
+            for name in ["Debug", "Release"] {
+                let settings = try XCTUnwrap(configurations.first { $0.contains("name = \(name);") })
+                XCTAssertTrue(settings.contains("MARKETING_VERSION = 1.1.0;"))
+                XCTAssertTrue(settings.contains("CURRENT_PROJECT_VERSION = 6;"))
+                XCTAssertTrue(settings.contains("CODE_SIGN_ENTITLEMENTS = NextTime.entitlements;"))
+            }
+        }
+        XCTAssertTrue(notes.contains("Section(\"1.1.0 · 构建 6\")"))
+        XCTAssertTrue(changelog.contains("## 1.1.0（构建 6）"))
     }
 
     func testPublicPlaceholderAssetsAreDecodableAndHaveExpectedDimensions() throws {

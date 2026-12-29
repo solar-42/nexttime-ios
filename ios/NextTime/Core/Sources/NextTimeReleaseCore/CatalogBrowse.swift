@@ -1,22 +1,27 @@
 import Foundation
 
-/// Cascades in the same order as the visible controls: search, year, region, type.
+/// Search → artist → year → city. Keep the original region and type options for existing Core callers.
 public struct CatalogBrowseFilters: Equatable, Sendable {
-    public var search = "", year = "", place = "", type = ""
+    public var search = "", artist = "", year = "", city = "", place = "", type = ""
     public init() {}
-    public var isActive: Bool { !search.isEmpty || !year.isEmpty || !place.isEmpty || !type.isEmpty }
+    public var isActive: Bool { !search.isEmpty || !artist.isEmpty || !city.isEmpty || !year.isEmpty || !place.isEmpty || !type.isEmpty }
 
-    public func options(in entries: [CatalogBrowseEntry]) -> (years: [String], places: [String], types: [String]) {
+    public func options(in entries: [CatalogBrowseEntry]) -> (artists: [String], years: [String], cities: [String], places: [String], types: [String]) {
         let query = JournalSearch(search)
         let searched = entries.filter { $0.matches(query: query, year: "", place: "", type: "") }
-        let dated = searched.filter { year.isEmpty || $0.displayFields.year == year }
+        let selected = searched.filter { artist.isEmpty || $0.artists.contains(artist) }
+        let dated = selected.filter { year.isEmpty || $0.displayFields.year == year }
         let located = dated.filter { place.isEmpty || $0.place == place }
-        return (Set(searched.map(\.displayFields.year)).subtracting([""]).sorted(by: >),
+        return (Self.sorted(searched.flatMap(\.artists)),
+                Set(selected.map(\.displayFields.year)).subtracting([""]).sorted(by: >),
+                Self.sorted(dated.map(\.displayFields.city)),
                 Self.sorted(dated.map(\.place)), Self.sorted(located.map(\.type)))
     }
 
     public mutating func reconcile(in entries: [CatalogBrowseEntry]) {
+        if !artist.isEmpty && !options(in: entries).artists.contains(artist) { artist = "" }
         if !year.isEmpty && !options(in: entries).years.contains(year) { year = "" }
+        if !city.isEmpty && !options(in: entries).cities.contains(city) { city = "" }
         if !place.isEmpty && !options(in: entries).places.contains(place) { place = "" }
         if !type.isEmpty && !options(in: entries).types.contains(type) { type = "" }
     }
@@ -57,13 +62,15 @@ public struct JournalSearch: Sendable {
 }
 
 public struct CatalogBrowseEntry: Sendable {
+    public let artists: [String]
     public let displayFields: Fields
     public let place: String
     public let type: String
     public let coordinate: VenueCoordinate?
     private let searchableText: [(original: String, indexed: String)]
 
-    public init(data: JSONObject) {
+    public init(data: JSONObject, artistNames: [String: String] = [:]) {
+        artists = (data["artistIds"] as? [String] ?? []).compactMap { artistNames[$0] }
         var fields = Fields(publicData: data)
         let location = data["location"] as? JSONObject ?? [:]
         let region = location["region"] as? String ?? ""
@@ -86,11 +93,12 @@ public struct CatalogBrowseEntry: Sendable {
         let songs = (data["setlist"] as? [JSONObject] ?? []).flatMap { entry in
             (entry["parts"] as? [JSONObject] ?? []).compactMap { $0["title"] as? String }
         }
-        let metadata = [fields.title, fields.city, fields.venue, fields.address, place, region, country, type, data["originalType"] as? String ?? ""]
-        searchableText = (metadata + songs).filter { !$0.isEmpty }.map { ($0, JournalSearch.normalized($0)) }
+        let metadata = [fields.title, fields.date, fields.city, fields.venue, fields.address, place, region, country, type, data["originalType"] as? String ?? ""]
+        searchableText = (metadata + songs + artists).filter { !$0.isEmpty }.map { ($0, JournalSearch.normalized($0)) }
     }
 
-    public func matches(query: JournalSearch, year: String, place: String, type: String) -> Bool {
+    public func matches(query: JournalSearch, year: String, place: String = "", type: String = "", artist: String = "", city: String = "") -> Bool {
+        (artist.isEmpty || artists.contains(artist)) && (city.isEmpty || displayFields.city == city) &&
         (year.isEmpty || displayFields.year == year) && (place.isEmpty || self.place == place) && (type.isEmpty || self.type == type) &&
             (query.isEmpty || searchableText.contains { query.matches(indexed: $0.indexed, original: $0.original) })
     }
