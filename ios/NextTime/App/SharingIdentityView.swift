@@ -15,7 +15,7 @@ struct SharingIdentitySection: View {
     var body: some View {
         Section {
             HStack(spacing: 16) {
-                avatarPreview
+                IdentityAvatar(avatar: avatar)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("我的昵称").font(.caption).foregroundStyle(.secondary)
                     TextField("听歌的人", text: $name)
@@ -91,15 +91,21 @@ struct SharingIdentitySection: View {
         } message: { Text(problem ?? "") }
     }
 
-    private var avatarPreview: some View {
+}
+
+struct IdentityAvatar: View {
+    let avatar: AuthorAvatar
+    var size: CGFloat = 64
+
+    var body: some View {
         Group {
             if let data = avatar.image, let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                Text(avatar.emoji).font(.system(size: 36)).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text(avatar.emoji).font(.system(size: size * 0.56)).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.accentColor.opacity(0.09))
             }
-        }.frame(width: 64, height: 64).clipShape(Circle())
+        }.frame(width: size, height: size).clipShape(Circle())
             .accessibilityLabel(avatar.image == nil ? "头像：\(avatar.emoji)" : "已选择的照片头像")
     }
 }

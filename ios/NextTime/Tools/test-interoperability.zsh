@@ -27,6 +27,8 @@ const publicImage = join(root, privateMediaPath(example.content.assets[0].blobSh
 await mkdir(dirname(publicImage), {recursive: true});
 await writeFile(publicImage, png());
 await packPackage({privatePartition:singleEvent, privateMediaRoot:root, out:join(root, 'js-single-event.nexttime')});
+await packPackage({version:4, privatePartition:{...partition, scope:'library_export', exporterId:partition.content.authors[0].id},
+                   privateMediaRoot:root, out:join(root, 'js-library.nexttime')});
 await packPackage({records, out:join(root, 'js-public.nexttime')});
 await packPackage({records, privatePartition:partition, privateMediaRoot:root, out:join(root, 'js-combined.nexttime')});
 JS

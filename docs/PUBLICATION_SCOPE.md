@@ -1,11 +1,11 @@
 # Public source snapshot scope
 
-Snapshot date: 2026-12-06. Application source baseline: 1.0.4 (5).
+Application source baseline: 1.1.0 (6). The initial snapshot was 1.0.4 (5).
 
 This standalone repository starts with fresh history; it does not publish the
 parent workspace, store submission records or the fddm repository history.
 
-Included: SwiftUI app, Core library and tests, project generator and shared
+Included: SwiftUI app, share extension, Core library and tests, project generator and shared
 scheme, privacy manifest, font with its OFL license, offline validator with all
 dependency notices, original synthetic fixtures, standalone developer tools.
 
@@ -17,7 +17,8 @@ Changes from the private release workspace:
   retain version consistency and validate the public placeholder image dimensions.
 - Route synthetic fixture tests to docs/test-fixtures.
 - Give the validator builder its own pinned esbuild dependency and configurable
-  fddm/output paths; adapt interoperability scripts to a pinned public checkout.
+  fddm/output paths; use a pinned public checkout with the included content v4
+  compatibility patch for validator builds and interoperability tests.
 - Add the upstream fddm NOTICE alongside its existing license scope and full
   dependency license texts.
 
@@ -31,6 +32,8 @@ Code licensing does not grant reuse of excluded release artwork. Placeholder
 assets and their generator are Apache-2.0; fonts and dependencies retain their
 original licenses. No public event dataset is relicensed here.
 
-The original release workspace and its App Store state are unchanged by this
-export. A clone can build without the original workspace or npm dependencies;
+A clone can build without the original workspace or npm dependencies;
 npm/fddm are needed only to regenerate or cross-check the offline validator.
+The optional r8 seed is staged separately and ignored by Git. Public catalog
+updates are enabled by default at runtime and can be disabled in Settings.
+See [development instructions](DEVELOPMENT.md) for the seed, app group and tests.

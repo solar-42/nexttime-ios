@@ -5,9 +5,9 @@
 	<key>CFBundleDisplayName</key>
 	<string>NextTime</string>
 	<key>NextTimeSupportURL</key>
-	<string>https://nexttime.solar42.cc/</string>
+	<string>https://fddm.pyln.fun/support/</string>
 	<key>NextTimePrivacyPolicyURL</key>
-	<string>https://nexttime.solar42.cc/privacy/</string>
+	<string>https://fddm.pyln.fun/privacy/</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

@@ -28,6 +28,11 @@ public extension Event {
 
 public extension Journal {
     func projection(event: Event, scope: ShareScope, fragmentIDs: Set<String> = []) throws -> JSONObject {
+        try project(event: event, scope: scope, fragmentIDs: fragmentIDs, titles: nil, baselineDigest: nil)
+    }
+
+    internal func project(event: Event, scope: ShareScope, fragmentIDs: Set<String> = [],
+                          titles: [String: String]?, baselineDigest: String?) throws -> JSONObject {
         let absent = NSNull()
         let baseline = event.catalogReference
         let baselineRecord = baseline?.record ?? [:]
@@ -56,10 +61,7 @@ public extension Journal {
         if (time["date"] as? String ?? "") != event.fields.date { time["startsAt"] = absent }
         time["date"] = nullIfEmpty(event.fields.date)
         for key in ["startsAt", "timeZone"] where time[key] == nil { time[key] = absent }
-        let catalogTitles = Dictionary(catalogs.first(where: { $0.dataset == baseline?.dataset })?.records.compactMap { record -> (String, String)? in
-            guard let id = record["id"] as? String, let name = (record["data"] as? JSONObject)?["title"] as? String else { return nil }
-            return (id, name)
-        } ?? [], uniquingKeysWith: { first, _ in first })
+        let catalogTitles = titles ?? catalogs.first(where: { $0.dataset == baseline?.dataset })?.exportTitles ?? [:]
         let setlist = (fieldsSource["setlist"] as? [JSONObject] ?? []).map { entry -> JSONObject in
             let performerIDs = entry["performerIds"] as? [String] ?? []
             var projected: JSONObject = ["id": entry["id"] ?? absent, "position": entry["position"] ?? absent,
@@ -85,12 +87,11 @@ public extension Journal {
         // A standalone catalog supplies a record revision but no release version.
         if let baseline, let releaseVersion = baseline.releaseVersion, scope != .fragments {
             let ref: JSONObject = ["datasetId":baseline.dataset,"recordId":baseline.recordID,"revision":baseline.revision,
-                "releaseVersion":releaseVersion,"recordSha256":try NextTimeArchive.digestJSON(baselineRecord)]
+                "releaseVersion":releaseVersion,"recordSha256":try baselineDigest ?? NextTimeArchive.digestJSON(baselineRecord)]
             publicRef = ref
-            let digest = try NextTimeArchive.digestJSON(ref)
             if !snapshots.contains(where: { item in
                 guard let existing = item["reference"] as? JSONObject else { return false }
-                return (try? NextTimeArchive.digestJSON(existing)) == digest
+                return NSDictionary(dictionary: existing).isEqual(to: ref)
             }) {
                 snapshots.append(["reference":ref,"record":baselineRecord])
             }
@@ -141,8 +142,10 @@ public extension Journal {
 
     mutating func importCatalog(_ partition: JSONObject, replace: Bool) throws -> Bool {
         guard let dataset = partition["datasetId"] as? String, let digest = partition["recordSetSha256"] as? String else { throw ArchiveError.damaged }
-        let incoming = Catalog(dataset: dataset, digest: digest, raw: try JSONSerialization.data(withJSONObject: partition))
-        if let index = catalogs.firstIndex(where: { $0.dataset == dataset }) {
+        if dataset == "fddm", officialCatalog?.digest == digest { return false }
+        let key = importKey(for: dataset)
+        let incoming = Catalog(dataset: key, digest: digest, raw: try JSONSerialization.data(withJSONObject: partition))
+        if let index = catalogs.firstIndex(where: { $0.dataset == key }) {
             guard catalogs[index].digest != digest, replace else { return false }
             catalogs[index] = incoming
         } else { catalogs.append(incoming) }
@@ -232,9 +235,13 @@ private func attachedAssets(_ ids: Set<String>, body: JSONObject) -> [JSONObject
 }
 
 private func memoryDigest(_ memory: JSONObject, body: JSONObject) throws -> String {
+    try NextTimeArchive.digestJSON(memoryPayload(memory, body: body))
+}
+
+func memoryPayload(_ memory: JSONObject, body: JSONObject) -> JSONObject {
     let fragments = memory["fragments"] as? [JSONObject] ?? []
     let ids = fragments.reduce(assetIDs(memory, mediaKey: "pendingMedia")) { $0.union(assetIDs($1, mediaKey: "media")) }
-    return try NextTimeArchive.digestJSON(["memory": memory, "assets": attachedAssets(ids, body: body)])
+    return ["memory": memory, "assets": attachedAssets(ids, body: body)]
 }
 
 private func compatibleSelections(previous: Received, memory: JSONObject, body: JSONObject) throws -> Bool {

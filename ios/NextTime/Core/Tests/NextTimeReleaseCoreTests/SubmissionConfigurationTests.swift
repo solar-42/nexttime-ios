@@ -79,15 +79,41 @@ final class SubmissionConfigurationTests: XCTestCase {
             .map { URL(fileURLWithPath: $0) } ?? project.appendingPathComponent("Info.plist")
         let info = try XCTUnwrap(PropertyListSerialization.propertyList(
             from: Data(contentsOf: file), format: nil) as? [String: Any])
-        for (key, path) in [("NextTimeSupportURL", "/"), ("NextTimePrivacyPolicyURL", "/privacy/")] {
+        for (key, path) in [("NextTimeSupportURL", "/support/"), ("NextTimePrivacyPolicyURL", "/privacy/")] {
             let value = try XCTUnwrap(info[key] as? String, "Missing URL hides the public support or policy entry")
             let url = try XCTUnwrap(URLComponents(string: value))
             XCTAssertEqual(url.scheme, "https")
-            XCTAssertEqual(url.host, "nexttime.solar42.cc")
+            XCTAssertEqual(url.host, "fddm.pyln.fun")
             XCTAssertEqual(url.path, path)
             XCTAssertNil(url.user)
             XCTAssertNil(url.password)
             XCTAssertNil(url.query)
         }
+    }
+}
+
+extension SubmissionConfigurationTests {
+    func testShareExtensionAndGroupConfiguration() throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        func plist(_ url: URL) throws -> JSONObject {
+            try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? JSONObject)
+        }
+        let groups = try plist(project.appendingPathComponent("NextTime.entitlements"))
+        XCTAssertEqual(groups["com.apple.security.application-groups"] as? [String], ["group.cc.solar42.nexttime"])
+        let built = ProcessInfo.processInfo.environment["NEXTTIME_APP_BUNDLE"].map { URL(fileURLWithPath: $0) }
+        let ext = try plist(built?.appendingPathComponent("PlugIns/NextTimeShare.appex/Info.plist") ?? project.appendingPathComponent("Share/Info.plist"))
+        if let built {
+            let app = try plist(built.appendingPathComponent("Info.plist"))
+            XCTAssertEqual(ext["CFBundleIdentifier"] as? String, "cc.solar42.nexttime.share")
+            XCTAssertEqual(ext["NSExtension"].flatMap { ($0 as? JSONObject)?["NSExtensionPrincipalClass"] as? String }, "NextTimeShare.ShareViewController")
+            for key in ["CFBundleVersion", "CFBundleShortVersionString"] { XCTAssertEqual(ext[key] as? String, app[key] as? String) }
+        }
+        let details = try XCTUnwrap(ext["NSExtension"] as? JSONObject)
+        XCTAssertEqual(details["NSExtensionPointIdentifier"] as? String, "com.apple.share-services")
+        let attributes = try XCTUnwrap(details["NSExtensionAttributes"] as? JSONObject)
+        let rules = try XCTUnwrap(attributes["NSExtensionActivationRule"] as? JSONObject)
+        XCTAssertEqual(rules["NSExtensionActivationSupportsText"] as? Bool, true)
+        XCTAssertEqual(rules["NSExtensionActivationSupportsWebURLWithMaxCount"] as? Int, 1)
     }
 }

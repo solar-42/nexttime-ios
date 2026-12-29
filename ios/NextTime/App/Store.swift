@@ -2,13 +2,21 @@ import Foundation
 import NextTimeReleaseCore
 import Observation
 import PhotosUI
+import UniformTypeIdentifiers
 import SwiftUI
 
 @MainActor @Observable final class Store {
     private(set) var journal = Journal()
     private(set) var catalogRecords: [String: [Record]] = [:]
+    private(set) var matches: MatchIndex?
+    private var matchGeneration = UUID()
+    private var seedAttempted = false
+    var intakeStatus: String?
     var error: String?
     private(set) var startupError: String?
+    private(set) var checkingCatalog = false
+    private(set) var catalogStatus: String?
+    private var lastAttempt: Date?
     private(set) var busyMedia = false
     private(set) var loaded = false
     private var opening = false
@@ -44,6 +52,7 @@ import SwiftUI
                 journal = try await Task.detached(priority: .userInitiated) { try reset.eraseAndCreateEmptyJournal() }.value
                 try resetPreferences()
                 catalogRecords = [:]; banners = [:]; bannerProblems = [:]
+                try ShareInbox.shared?.reset()
                 try localReset.finish()
                 resetGeneration = UUID()
                 error = "上次中断的重置已完成。NextTime 应用内的数据已清除。"
@@ -100,6 +109,7 @@ import SwiftUI
 
     private func persist(_ draft: Journal) throws {
         try JSONEncoder().encode(draft).write(to: index, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        if journal.lastLinkedID != nil, draft.lastLinkedID == nil { intakeStatus = nil }
         journal = draft
     }
 
@@ -124,7 +134,7 @@ import SwiftUI
     private func removeUnusedBlobs() {
         let active = journal.events + journal.deleted.compactMap(\.event)
         let uses = active.flatMap { $0.pending + $0.fragments.flatMap(\.media) } + journal.deleted.flatMap { ($0.fragment?.media ?? []) + [$0.use].compactMap { $0 } }
-        let assetIDs = Set(uses.map(\.assetID))
+        let assetIDs = Set(uses.map(\.assetID) + journal.library.inbox.compactMap(\.assetID) + journal.deleted.compactMap { $0.intake?.assetID })
         let live = Set(journal.assets.filter { assetIDs.contains($0.id) }.map(\.digest))
         if journal.assets.contains(where: { !assetIDs.contains($0.id) }) {
             guard change({ $0.assets.removeAll { !assetIDs.contains($0.id) } }) else { return }
@@ -133,7 +143,7 @@ import SwiftUI
             try? files.removeItem(at: folder)
         }
         let activeReceived = Set((journal.received.map(\.raw) + active.compactMap(\.receivedEventBody)).map(NextTimeArchive.hash))
-        let activeCatalogs = Set(journal.catalogs.map(\.digest))
+        let activeCatalogs = Set(journal.catalogs.map(\.digest) + [journal.library.previous?.digest].compactMap { $0 })
         for (directory, retained) in [("private", activeReceived), ("public", activeCatalogs)] {
             let base = archives.appendingPathComponent(directory)
             for folder in (try? files.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [] where !retained.contains(folder.lastPathComponent) {
@@ -165,10 +175,148 @@ import SwiftUI
         archiveFolder("public", catalog.digest).appendingPathComponent(digest + "." + fileExtension(mime))
     }
 
+    func refreshCatalog(manual: Bool = false) async {
+        guard loaded, !resetting else { return }
+        if checkingCatalog {
+            if journal.officialCatalog != nil { collectShares() }
+            return
+        }
+        let generation = resetGeneration
+        checkingCatalog = true
+        defer { if generation == resetGeneration { checkingCatalog = false } }
+        if journal.officialCatalog == nil {
+            do {
+                let seed = try await Task.detached(priority: .utility) { try CatalogMirror.seed(in: .main) }.value
+                guard generation == resetGeneration, !resetting, !Task.isCancelled else { return }
+                if let seed, journal.officialCatalog == nil {
+                    guard change({ try $0.install(seed) }) else { return }
+                    indexCatalogs()
+                }
+            } catch { catalogStatus = "内置资料校验失败。" }
+        }
+        guard generation == resetGeneration, !resetting, !Task.isCancelled else { return }
+        seedAttempted = true
+        collectShares()
+        if !manual {
+            guard journal.library.autoSync else { return }
+            let now = Date()
+            if let checked = journal.library.checked, (0..<86400).contains(now.timeIntervalSince(checked)) { return }
+            if let lastAttempt, (0..<900).contains(now.timeIntervalSince(lastAttempt)) { return }
+        }
+        lastAttempt = Date()
+        let current = journal.officialCatalog
+        do {
+            let update = try await CatalogMirror.update(from: current)
+            guard generation == resetGeneration, !resetting, !Task.isCancelled,
+                  manual || journal.library.autoSync, current == journal.officialCatalog else { return }
+            guard change({ state in
+                if let update { try state.install(update) }
+                state.library.checked = Date()
+            }) else { return }
+            if let update {
+                indexCatalogs()
+                catalogStatus = "已更新至 r\(update.version ?? 0)"
+            } else { catalogStatus = "已是最新版本" }
+        } catch {
+            guard generation == resetGeneration, !resetting, !Task.isCancelled else { return }
+            catalogStatus = current == nil ? "暂时无法下载演出资料，请稍后重试。" : "检查更新失败，仍可使用本机资料。"
+        }
+    }
+
+    func rollbackCatalog() {
+        guard !checkingCatalog, journal.library.previous != nil, change({ $0.rollbackCatalog() }) else { return }
+        indexCatalogs()
+        catalogStatus = "已恢复上一版，自动更新已关闭。"
+    }
+
     private func indexCatalogs() {
+        matches = nil
+        matchGeneration = UUID()
+        let generation = matchGeneration, catalogs = journal.catalogs
+        Task {
+            let index = await Task.detached(priority: .utility) { MatchIndex(catalogs) }.value
+            guard generation == matchGeneration, loaded, !resetting else { return }
+            matches = index
+            if journal.officialCatalog != nil || seedAttempted { collectShares() }
+        }
         catalogRecords = Dictionary(uniqueKeysWithValues: journal.catalogs.map { catalog in
-            (catalog.dataset, catalog.records.compactMap { Record(catalog: catalog.dataset, raw: $0) })
+            let records = catalog.records
+            var names: [String: String] = [:]
+            for artist in records where artist["kind"] as? String == "artist" {
+                if let id = artist["id"] as? String, let data = artist["data"] as? JSONObject {
+                    names[id] = data["name"] as? String
+                }
+            }
+            return (catalog.dataset, records.compactMap { Record(catalog: catalog, raw: $0, artistNames: names) })
         })
+    }
+
+    func confirmLibrary(_ archive: VerifiedArchive, mode: LibraryImportMode, replacing: Set<String>, usePublic: Bool, replacePublic: Bool) async throws -> LibraryImportResult {
+        guard beginFileOperation() else { throw ArchiveError.damaged }
+        defer { endFileOperation() }
+        let snapshot = journal
+        let (draft, result, catalogChanged) = try await Task.detached(priority: .userInitiated) {
+            guard let content = archive.manifest["content"] as? JSONObject,
+                  let part = content["private"] as? JSONObject else { throw ArchiveError.damaged }
+            var draft = snapshot, catalogChanged = false
+            if usePublic, let catalog = content["public"] as? JSONObject {
+                catalogChanged = try draft.importCatalog(catalog, replace: replacePublic)
+            }
+            let result = try draft.importLibrary(part, mode: mode, replacing: replacing)
+            return (draft, result, catalogChanged)
+        }.value
+        guard journal == snapshot else { throw ArchiveError.invalid("本机资料刚刚发生变化，请重新确认导入。") }
+        var links = LibraryFiles()
+        func addArchive(_ raw: Data) throws {
+            let folder = archiveFolder("private", NextTimeArchive.hash(raw))
+            for asset in try NextTimeArchive.object(raw)["assets"] as? [JSONObject] ?? [] {
+                guard let digest = asset["blobSha256"] as? String, let mime = asset["mimeType"] as? String else { throw ArchiveError.damaged }
+                try links.add(archive.blob(partition: "private", digest: digest), at: folder.appendingPathComponent(digest + "." + fileExtension(mime)))
+            }
+        }
+        let previous = Dictionary(snapshot.received.map { ($0.id, $0.raw) }, uniquingKeysWith: { first, _ in first })
+        for item in draft.received where previous[item.id] != item.raw {
+            try addArchive(item.raw)
+        }
+        let added = draft.events.dropFirst(snapshot.events.count)
+        for raw in added.compactMap(\.receivedEventBody) { try addArchive(raw) }
+        let ids = Set(added.flatMap { $0.pending + $0.fragments.flatMap(\.media) }.map(\.assetID))
+        for asset in draft.assets where ids.contains(asset.id) {
+            try links.add(archive.blob(partition: "private", digest: asset.digest), at: localURL(asset))
+        }
+        if catalogChanged {
+            let manifest = archive.manifest
+            guard let content = manifest["content"] as? JSONObject, let part = content["public"] as? JSONObject,
+                  let key = part["recordSetSha256"] as? String else { throw ArchiveError.damaged }
+            let folder = archiveFolder("public", key)
+            for entry in manifest["entries"] as? [JSONObject] ?? [] where entry["partition"] as? String == "public" {
+                guard let digest = entry["sha256"] as? String, let mime = entry["mimeType"] as? String else { throw ArchiveError.damaged }
+                try links.add(archive.blob(partition: "public", digest: digest), at: folder.appendingPathComponent(digest + "." + fileExtension(mime)))
+            }
+        }
+        try Task.checkCancellation()
+        try links.commit { try persist(draft) }
+        if catalogChanged { indexCatalogs() }
+        return result
+    }
+
+    func exportURLs(selection: LibrarySelection, options: LibraryOptions) -> [String: URL] {
+        guard options.media else { return [:] }
+        var urls = [String: URL]()
+        for asset in journal.assets { urls[asset.digest] = localURL(asset) }
+        func collect(_ raw: Data) {
+            let folder = archiveFolder("private", NextTimeArchive.hash(raw))
+            for row in (try? NextTimeArchive.object(raw)["assets"] as? [JSONObject]) ?? [] {
+                guard let digest = row["blobSha256"] as? String, let mime = row["mimeType"] as? String else { continue }
+                if let url = urls[digest], files.fileExists(atPath: url.path) { continue }
+                urls[digest] = folder.appendingPathComponent(digest + "." + fileExtension(mime))
+            }
+        }
+        for event in journal.events where selection.includes(event.id) {
+            if let raw = event.receivedEventBody { collect(raw) }
+        }
+        if options.received { for item in journal.received where selection.includes(item.localEventID) { collect(item.raw) } }
+        return urls
     }
 
     func confirmImport(_ archive: VerifiedArchive, usePublic: Bool, usePrivate: Bool, replacePublic: Bool, replacePrivate: Bool) -> Bool {
@@ -213,10 +361,18 @@ import SwiftUI
         try files.moveItem(at: temporary, to: folder)
     }
 
+    func toggleFavorite(_ record: Record) {
+        change { draft in
+            let snapshot = try JSONSerialization.data(withJSONObject: record.raw, options: [.sortedKeys])
+            draft.toggleFavorite(CatalogReference(dataset: record.dataset, recordID: record.id, revision: record.revision,
+                                                  snapshot: snapshot, releaseVersion: record.version))
+        }
+    }
+
     @discardableResult func link(eventID: String, to record: Record) -> Bool {
         change { draft in
             let snapshot = try JSONSerialization.data(withJSONObject: record.raw, options: [.sortedKeys])
-            try draft.link(eventID, to: CatalogReference(dataset: record.dataset, recordID: record.id, revision: record.revision, snapshot: snapshot))
+            try draft.link(eventID, to: CatalogReference(dataset: record.dataset, recordID: record.id, revision: record.revision, snapshot: snapshot, releaseVersion: record.version))
         }
     }
 
@@ -225,24 +381,84 @@ import SwiftUI
         guard let snapshot = try? JSONSerialization.data(withJSONObject: record.raw, options: [.sortedKeys]) else { return nil }
         var event = Event()
         event.fields = fields ?? record.fields
-        event.catalogReference = CatalogReference(dataset: record.dataset, recordID: record.id, revision: record.revision, snapshot: snapshot)
+        event.catalogReference = CatalogReference(dataset: record.dataset, recordID: record.id, revision: record.revision, snapshot: snapshot, releaseVersion: record.version)
         return change { $0.put(event) } ? event.id : nil
     }
 
-    func addChosen(_ items: [PhotosPickerItem], to eventID: String) async {
-        guard journal.loadEvent(eventID) != nil, beginFileOperation() else { return }
+    func collectShares() {
+        guard loaded, !resetting, let matches, let queue = ShareInbox.shared else { return }
+        do {
+            let incoming = try queue.pending()
+            guard !incoming.isEmpty else { return }
+            let batch = newID()
+            let links = incoming.map { receipt in
+                var item = Intake(batch: batch, title: receipt.link.title, url: receipt.link.url)
+                item.id = receipt.id.uuidString; item.receivedAt = receipt.created; item.source = "B 站分享"
+                return item
+            }
+            guard accept(links, index: matches) else { return }
+            for receipt in incoming { try queue.acknowledge(receipt) }
+        } catch { intakeStatus = "共享收件箱暂时无法读取，下次打开时会重试。" }
+    }
+
+    func paste(_ text: String) {
+        guard let item = Intake.shared(text) else { intakeStatus = "请粘贴一条完整的 B 站视频链接或分享文字。"; return }
+        _ = accept([item], index: matches ?? MatchIndex([]))
+    }
+
+    private func accept(_ items: [Intake], index: MatchIndex) -> Bool {
+        var count = 0
+        let before = journal.library.inbox.count
+        guard change({ state in
+            for item in items where state.receive(item, index: index) { count += 1 }
+        }) else { return false }
+        let waiting = journal.library.inbox.count - before
+        if count == 0 { intakeStatus = "这条链接已经保存过了。" }
+        else if count == 1, waiting == 0 { intakeStatus = "已关联「\(journal.undoTitle ?? "演出")」" }
+        else { intakeStatus = "已关联 \(count - waiting) 条，待整理 \(waiting) 条。" }
+        return true
+    }
+
+    func addChosen(_ items: [PhotosPickerItem], to eventID: String? = nil) async {
+        guard eventID.map({ journal.loadEvent($0) != nil }) ?? true, beginFileOperation() else { return }
         defer { endFileOperation() }
+        let batch = newID()
         for item in items {
             do {
                 let video = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
                 guard let picked = try await item.loadTransferable(type: PickedMediaFile.self) else { throw ArchiveError.invalid("无法读取相册原件，请重试。") }
-                defer { try? files.removeItem(at: picked.url.deletingLastPathComponent()) }
-                let job = MediaJob(name: picked.url.lastPathComponent, isVideo: video, eventID: eventID)
-                try files.moveItem(at: picked.url, to: jobSource(job))
-                if !change({ $0.jobs.append(job) }) { try? files.removeItem(at: jobSource(job)) }
+                try enqueue(picked, video: video, batch: batch, eventID: eventID, origin: "相册")
             } catch { self.error = error.localizedDescription }
         }
         await processJobs()
+    }
+
+    func addFiles(_ urls: [URL]) async {
+        guard beginFileOperation() else { return }
+        defer { endFileOperation() }
+        let batch = newID()
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                guard let type = try url.resourceValues(forKeys: [.contentTypeKey]).contentType,
+                      type.conforms(to: .movie) || type.conforms(to: .image) else { throw ArchiveError.unsupported }
+                let copy = try await Task.detached { try PickedMediaFile.owned(url) }.value
+                try enqueue(copy, video: type.conforms(to: .movie), batch: batch, eventID: nil, origin: "文件")
+            } catch { self.error = error.localizedDescription }
+        }
+        await processJobs()
+    }
+
+    private func enqueue(_ picked: PickedMediaFile, video: Bool, batch: String, eventID: String?, origin: String) throws {
+        defer { try? files.removeItem(at: picked.url.deletingLastPathComponent()) }
+        var job = MediaJob(name: picked.url.lastPathComponent, isVideo: video, eventID: eventID ?? "")
+        if eventID == nil {
+            job.intake = Intake(batch: batch, title: job.name)
+            job.intake?.source = origin
+        }
+        try files.moveItem(at: picked.url, to: jobSource(job))
+        if !change({ $0.jobs.append(job) }) { try? files.removeItem(at: jobSource(job)) }
     }
 
     func retry(_ job: MediaJob) {
@@ -253,33 +469,50 @@ import SwiftUI
     }
 
     func discard(_ job: MediaJob) {
-        if change({ $0.jobs.removeAll { $0.id == job.id } }) { try? files.removeItem(at: jobSource(job)) }
+        guard change({ $0.jobs.removeAll { $0.id == job.id } }) else { return }
+        try? files.removeItem(at: jobSource(job))
+        if job.isVideo { try? files.removeItem(at: jobs.appendingPathComponent(job.id)) }
     }
 
-    private func jobSource(_ job: MediaJob) -> URL { jobs.appendingPathComponent(job.id) }
+    private func jobSource(_ job: MediaJob) -> URL { job.stagedSource(in: jobs) }
 
     private func processJobs() async {
         guard loaded, !resetting, !busyMedia else { return }
         busyMedia = true
+        var added = 0, duplicates = 0
         defer { busyMedia = false }
-        while let job = journal.jobs.first(where: { $0.error == nil && journal.loadEvent($0.eventID) != nil }) {
-            let source = jobSource(job)
+        while let job = journal.jobs.first(where: { $0.error == nil && ($0.intake != nil || journal.loadEvent($0.eventID) != nil) }) {
             let output = work.appendingPathComponent(newID() + (job.isVideo ? ".mp4" : ".jpg"))
             defer { try? files.removeItem(at: output) }
             do {
-                let asset = try await Task.detached(priority: .utility) { try await Self.process(job, source: source, output: output) }.value
-                guard journal.loadEvent(job.eventID) != nil else { continue }
+                let source = try job.prepareSource(in: jobs)
+                let asset = try await Task.detached(priority: .utility) { try await MediaProcessor.process(job, source: source, output: output) }.value
+                guard job.intake != nil || journal.loadEvent(job.eventID) != nil else { continue }
+                var intake = job.intake
+                if intake != nil { intake?.date = await MediaProcessor.captureDay(source, video: job.isVideo) }
+                guard journal.jobs.contains(where: { $0.id == job.id }) else { continue }
                 let target = localURL(asset)
                 try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if !files.fileExists(atPath: target.path) { try files.moveItem(at: output, to: target) }
+                let created = !files.fileExists(atPath: target.path)
+                if created { try files.moveItem(at: output, to: target) }
+                var inserted = false
                 let saved = change { state in
-                    guard var event = state.loadEvent(job.eventID) else { return }
-                    event.pending.append(MediaUse(assetID: asset.id))
-                    event.flags.organized = false; event.memoryRevision = newID(); event.updated = timestamp()
-                    state.assets.append(asset); state.put(event)
+                    let available: (Asset) -> Bool = { self.files.fileExists(atPath: self.localURL($0).path) }
+                    if let intake {
+                        inserted = state.receiveMedia(intake, asset: asset, available: available)
+                    } else {
+                        inserted = state.addMedia(asset, to: job.eventID, available: available)
+                    }
                     state.jobs.removeAll { $0.id == job.id }
                 }
+                if created, !journal.assets.contains(where: { localURL($0) == target }) {
+                    try? files.removeItem(at: target)
+                }
                 if !saved { break }
+                if intake != nil {
+                    if inserted { added += 1 } else { duplicates += 1 }
+                    intakeStatus = "已加入待整理 \(added) 项。" + (duplicates > 0 ? "已跳过 \(duplicates) 项重复素材。" : "")
+                }
                 try? files.removeItem(at: source)
             } catch {
                 let reason = error.localizedDescription
@@ -288,19 +521,6 @@ import SwiftUI
                 }) { break }
             }
         }
-    }
-
-    private nonisolated static func process(_ job: MediaJob, source: URL, output: URL) async throws -> Asset {
-        let bytes = try MediaProcessor.bytes(source)
-        try NextTimeArchive.ensureSpace(output.deletingLastPathComponent(), for: UInt64(max(bytes, 0)))
-        let dimensions: (Int, Int)
-        var duration: Int?
-        if job.isVideo {
-            let (_, info) = try await MediaProcessor.video(source: source, output: output)
-            dimensions = (info.width, info.height); duration = max(1, Int(info.duration * 1000))
-        } else { dimensions = try MediaProcessor.photo(source: source, output: output) }
-        return Asset(name: String(job.name.prefix(200)), mime: job.isVideo ? "video/mp4" : "image/jpeg", digest: try MediaProcessor.digest(output),
-                     bytes: try MediaProcessor.bytes(output), width: dimensions.0, height: dimensions.1, durationMS: duration)
     }
 
     /// A reset may start only after every asynchronous writer has finished.
@@ -323,6 +543,7 @@ import SwiftUI
         try reset.begin(confirmation: confirmation)
         resetting = true
         incoming.removeAll()
+        matchGeneration = UUID(); matches = nil; intakeStatus = nil
         defer { resetting = false }
         do {
             URLCache.shared.removeAllCachedResponses()
@@ -330,8 +551,11 @@ import SwiftUI
                 try reset.eraseAndCreateEmptyJournal()
             }.value
             try resetPreferences()
+            checkingCatalog = false; catalogStatus = nil; lastAttempt = nil; seedAttempted = false
             journal = fresh; catalogRecords = [:]; banners = [:]; bannerProblems = [:]
+            indexCatalogs()
             error = nil; startupError = nil
+            try ShareInbox.shared?.reset()
             try reset.finish()
             resetGeneration = UUID()
             error = "应用已重置。NextTime 应用内的数据已清除，昵称、头像、横幅和外观已恢复默认；系统相册、其他应用的数据及 App 外的文件未受影响。"
@@ -368,14 +592,16 @@ func fileExtension(_ mime: String) -> String {
 }
 
 struct Record: Identifiable {
+    var key: String { dataset + "/" + id }
     let id: String, dataset: String, revision: Int, kind: String
     let raw: JSONObject
+    let version: Int?
     let browseEntry: CatalogBrowseEntry?
     var data: JSONObject { raw["data"] as? JSONObject ?? [:] }
     var fields: Fields { Fields(publicData: data) }
-    init?(catalog: String, raw: JSONObject) {
+    init?(catalog: Catalog, raw: JSONObject, artistNames: [String: String]) {
         guard let id = raw["id"] as? String, let revision = raw["revision"] as? Int, let kind = raw["kind"] as? String else { return nil }
-        self.id = id; dataset = catalog; self.revision = revision; self.kind = kind; self.raw = raw
-        browseEntry = kind == "event" ? CatalogBrowseEntry(data: raw["data"] as? JSONObject ?? [:]) : nil
+        self.id = id; dataset = catalog.dataset; version = catalog.version; self.revision = revision; self.kind = kind; self.raw = raw
+        browseEntry = kind == "event" ? CatalogBrowseEntry(data: raw["data"] as? JSONObject ?? [:], artistNames: artistNames) : nil
     }
 }

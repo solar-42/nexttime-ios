@@ -13,7 +13,7 @@ enum JournalAppearance: String, CaseIterable, Identifiable {
     }
 }
 
-// Colors from the PWA journal stylesheet, adapted to the native controls.
+// Adaptive paper, card and ink colors for each journal theme.
 enum JournalPalette: String, CaseIterable, Identifiable {
     static let key = "journalPalette"
     case moss, sea, rose, apricot
@@ -25,16 +25,24 @@ enum JournalPalette: String, CaseIterable, Identifiable {
     private var colors: (paper: Color, surface: Color, accent: Color, soft: Color) {
         let adaptive = Self.adaptive
         switch self {
-        case .moss: return (adaptive(0xfaf8f4, 0x1d2420), adaptive(0xfffefa, 0x26312b), adaptive(0x35634f, 0xa6d9bc), adaptive(0xe5eee4, 0x324b3c))
-        case .sea: return (adaptive(0xf1f6fa, 0x1b232b), adaptive(0xfffefa, 0x24323f), adaptive(0x35617e, 0xa8d4ef), adaptive(0xe5edf3, 0x334e63))
-        case .rose: return (adaptive(0xfbf3f6, 0x291e26), adaptive(0xfffefa, 0x382934), adaptive(0x8c4f63, 0xefb5cb), adaptive(0xf3e6eb, 0x553746))
-        case .apricot: return (adaptive(0xfcf5e9, 0x2b231c), adaptive(0xfffefa, 0x3a2f25), adaptive(0x855831, 0xf0c199), adaptive(0xf3e9d9, 0x533d2c))
+        case .moss: return (adaptive(0xf7f2e7, 0x1d2420), adaptive(0xfffdf7, 0x26312b), adaptive(0x506e43, 0xa6d9bc), adaptive(0xefe6d0, 0x324b3c))
+        case .sea: return (adaptive(0xf1f6fa, 0x1b232b), adaptive(0xfafdff, 0x24323f), adaptive(0x35617e, 0xa8d4ef), adaptive(0xe5edf3, 0x334e63))
+        case .rose: return (adaptive(0xfbf3f6, 0x291e26), adaptive(0xfffbfc, 0x382934), adaptive(0x8c4f63, 0xefb5cb), adaptive(0xf3e6eb, 0x553746))
+        case .apricot: return (adaptive(0xfcf5e9, 0x2b231c), adaptive(0xfffcf6, 0x3a2f25), adaptive(0x855831, 0xf0c199), adaptive(0xf3e9d9, 0x533d2c))
         }
     }
     var paper: Color { colors.paper }
     var surface: Color { colors.surface }
     var accent: Color { colors.accent }
     var soft: Color { colors.soft }
+    var stamp: Color {
+        switch self {
+        case .moss: Self.adaptive(0xb5493a, 0xffac96)
+        case .sea: Self.adaptive(0x9f414c, 0xffb7bf)
+        case .rose: Self.adaptive(0x9c3647, 0xffadb9)
+        case .apricot: Self.adaptive(0xa04024, 0xffb995)
+        }
+    }
     static let ink = adaptive(0x243530, 0xedf3ea)
     static let muted = adaptive(0x58665f, 0xbdc9be)
     static let line = adaptive(0xe2e4da, 0x3b4b41)
@@ -55,15 +63,15 @@ extension EnvironmentValues {
 }
 
 extension View {
-    func journalTabTitle<Actions: View>(_ title: String, subtitle: LocalizedStringKey? = nil, banner: UIImage? = nil, @ViewBuilder actions: () -> Actions) -> some View {
+    func journalTabTitle<Actions: View>(_ title: String, subtitle: String? = nil, banner: UIImage? = nil, @ViewBuilder actions: () -> Actions) -> some View {
         modifier(JournalTabTitle(title: title, subtitle: subtitle, banner: banner, actions: actions()))
     }
     func journalTabTitle(_ title: String) -> some View {
         modifier(JournalTabTitle(title: title, subtitle: nil, actions: EmptyView()))
     }
     func journalBrowseList() -> some View {
-        listStyle(.plain).journalList()
-            .contentMargins(.horizontal, 0, for: .scrollContent)
+        listStyle(.insetGrouped).journalList()
+            .listSectionSpacing(14)
             .contentMargins(.top, 0, for: .scrollContent)
     }
     func journalList() -> some View { modifier(JournalListStyle()) }
@@ -82,9 +90,10 @@ extension View {
 
 private struct JournalTabTitle<Actions: View>: ViewModifier {
     let title: String
-    let subtitle: LocalizedStringKey?
+    let subtitle: String?
     var banner: UIImage? = nil
     let actions: Actions
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.journalPalette) private var palette
 
     func body(content: Content) -> some View {
@@ -109,7 +118,7 @@ private struct JournalTabTitle<Actions: View>: ViewModifier {
                                 .buttonStyle(JournalHeaderButtonStyle())
                                 .font(.system(size: 18, weight: .medium))
                         }
-                        if let subtitle { JournalPageSubtitle(text: subtitle) }
+                        if let subtitle, !textSize.isAccessibilitySize { JournalPageSubtitle(text: subtitle) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20)
@@ -134,9 +143,9 @@ private struct JournalHeaderButtonStyle: ButtonStyle {
 enum JournalTitleFont {
     static let font: Font = {
         for name in ["NotoSerifSC-Bold", "NotoSerifSC-Regular", "STSongti-SC-Bold", "SongtiSC-Bold"] {
-            if UIFont(name: name, size: 57) != nil { return .custom(name, size: 57, relativeTo: .largeTitle) }
+            if UIFont(name: name, size: 36) != nil { return .custom(name, size: 36, relativeTo: .largeTitle) }
         }
-        return .system(size: 57, weight: .bold, design: .serif)
+        return .system(size: 36, weight: .bold, design: .serif)
     }()
 }
 
@@ -161,11 +170,11 @@ private struct JournalCardStyle: ViewModifier {
 
     func body(content: Content) -> some View {
         content.background {
-            RoundedRectangle(cornerRadius: 20).fill(soft ? palette.soft : palette.surface)
+            RoundedRectangle(cornerRadius: 16).fill(soft ? palette.soft : palette.surface)
         }
         .overlay {
             if border {
-                RoundedRectangle(cornerRadius: 20).strokeBorder(JournalPalette.line).allowsHitTesting(false)
+                RoundedRectangle(cornerRadius: 16).strokeBorder(JournalPalette.line).allowsHitTesting(false)
             }
         }
     }
@@ -196,7 +205,7 @@ struct JournalActionStyle: ButtonStyle {
 }
 
 struct JournalPageSubtitle: View {
-    let text: LocalizedStringKey
+    let text: String
 
     var body: some View {
         Text(text)
@@ -252,14 +261,12 @@ struct JournalBrowseHeading<Filters: View>: View {
             }
             filters
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 12)
-        .padding(.bottom, 12)
+        .padding(.vertical, 2)
         .journalCardRow()
     }
 }
 
-struct JournalFilterRow<Content: View>: View {
+struct JournalAdaptiveRow<Content: View>: View {
     @ViewBuilder var content: Content
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -278,36 +285,28 @@ struct JournalFilterPicker: View {
     @Environment(\.journalPalette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(JournalPalette.muted)
-            Menu {
-                Picker(title, selection: $selection) {
-                    Text("全部\(title)").tag("")
-                    ForEach(options, id: \.self) { Text($0).tag($0) }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(selection.isEmpty ? "全部" : selection)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-                }
-                .font(.subheadline)
-                .foregroundStyle(selection.isEmpty ? JournalPalette.ink : palette.accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .background(selection.isEmpty ? palette.surface : palette.soft, in: .rect(cornerRadius: 10))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10).strokeBorder(JournalPalette.line).allowsHitTesting(false)
-                }
-                .contentShape(Rectangle())
+        Menu {
+            Picker(title, selection: $selection) {
+                Text("全部\(title)").tag("")
+                ForEach(options, id: \.self) { Text($0).tag($0) }
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(title)
-            .accessibilityValue(selection.isEmpty ? "全部" : selection)
+        } label: {
+            HStack(spacing: 5) {
+                Text(selection.isEmpty ? title : selection)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }
+            .font(.subheadline)
+            .foregroundStyle(selection.isEmpty ? JournalPalette.ink : JournalPalette.onAccent)
+            .padding(.horizontal, 8).padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(selection.isEmpty ? palette.soft : palette.accent, in: .capsule)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.borderless)
+        .accessibilityLabel(title)
+        .accessibilityValue(selection.isEmpty ? "全部" : selection)
     }
 }
 
@@ -346,27 +345,9 @@ struct JournalGlyph: View {
     }
 }
 
-struct JournalDetailHeading: View {
-    let label: String
-    let title: String
-    let metadata: String
-    @Environment(\.journalPalette) private var palette
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(label).font(.caption.weight(.semibold)).foregroundStyle(palette.accent)
-            Text(title).font(.title2.bold()).foregroundStyle(JournalPalette.ink)
-                .accessibilityAddTraits(.isHeader)
-            if !metadata.isEmpty { Text(metadata).font(.subheadline).foregroundStyle(JournalPalette.muted) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
-        .journalCard(soft: true, border: false)
-    }
-}
-
 struct BrowseSummary: View {
     let count: Int
+    var version: Int? = nil
     let hasFilters: Bool
     let clear: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
@@ -376,7 +357,8 @@ struct BrowseSummary: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 12))
         layout {
-            Text("\(count) 场演出").monospacedDigit()
+            Text(version.map { "\(count) 场演出 · fddm r\($0)" } ?? "\(count) 场演出")
+            .monospacedDigit()
             .font(.subheadline)
             .foregroundStyle(JournalPalette.muted)
             .frame(maxWidth: .infinity, alignment: .leading)

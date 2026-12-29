@@ -9,8 +9,21 @@ struct ImportPreview: View {
     @State private var usePrivate = true
     @State private var replacePublic = false
     @State private var replacePrivate = false
+    @State private var mode = LibraryImportMode.receive
+    @State private var replacements = Set<String>()
+    @State private var confirming = false
+    @State private var importing = false
+    @State private var result: LibraryImportResult?
+    @State private var importError: String?
+    private var isLibrary: Bool { privatePart?["scope"] as? String == "library_export" }
     @Environment(\.dismiss) private var dismiss
-    private var contents: JSONObject { archive.manifest["content"] as? JSONObject ?? [:] }
+    private let contents: JSONObject
+
+    init(store: Store, archive: VerifiedArchive) {
+        self.store = store; self.archive = archive
+        contents = archive.manifest["content"] as? JSONObject ?? [:]
+    }
+
     private var publicPart: JSONObject? { contents["public"] as? JSONObject }
     private var privatePart: JSONObject? { contents["private"] as? JSONObject }
     var body: some View {
@@ -22,7 +35,12 @@ struct ImportPreview: View {
                         let records = part["records"] as? [JSONObject] ?? []
                         LabeledContent("数据集", value: dataset)
                         LabeledContent("记录数量", value: "\(records.count)")
-                        if let prior = store.journal.catalogs.first(where: { $0.dataset == dataset }) {
+                        if dataset == "fddm", let official = store.journal.officialCatalog {
+                            Text(official.digest == part["recordSetSha256"] as? String ? "此快照与官方资料相同。" : "将作为手动档案保存，不覆盖官方演出资料。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if let prior = store.journal.catalogs.first(where: { $0.dataset == store.journal.importKey(for: dataset) }),
+                           store.journal.officialCatalog?.digest != part["recordSetSha256"] as? String || dataset != "fddm" {
                             if prior.digest == part["recordSetSha256"] as? String { Text("此快照已存在").foregroundStyle(.secondary) }
                             else {
                                 CatalogDelta(before: prior.records, after: records)
@@ -34,7 +52,9 @@ struct ImportPreview: View {
                 if let part = privatePart, let data = part["content"] as? JSONObject {
                     Section("私人分区") {
                         let scope = ShareScope(rawValue: part["scope"] as? String ?? "")
-                        if let scope {
+                        if isLibrary {
+                            libraryPreview(part, data: data)
+                        } else if let scope {
                             Toggle("采用\(scope.title)", isOn: $usePrivate)
                             let event = (data["events"] as? [JSONObject])?.first
                             let fields = Fields(publicData: event?["fields"] as? JSONObject ?? [:])
@@ -66,21 +86,90 @@ struct ImportPreview: View {
                         } else { Label("此私人分区超出首版接收范围", systemImage: "exclamationmark.circle") }
                     }
                 }
-                if let error = store.error { Section { Text(error).foregroundStyle(.red) } }
+                if let error = importError ?? store.error { Section { Text(error).foregroundStyle(.red) } }
+                if importing { ProgressView("正在导入回忆…") }
             }
+            .disabled(importing)
             .navigationTitle("导入预览").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(importing) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("确认导入") {
-                        if store.confirmImport(archive, usePublic: usePublic, usePrivate: privateSupported && usePrivate, replacePublic: replacePublic, replacePrivate: replacePrivate) { dismiss() }
+                        if isLibrary && usePrivate {
+                            if mode == .restore { confirming = true } else { importLibrary() }
+                        } else if store.confirmImport(archive, usePublic: usePublic, usePrivate: privateSupported && usePrivate, replacePublic: replacePublic, replacePrivate: replacePrivate) { dismiss() }
                     }
-                    .disabled(!(publicPart != nil && usePublic || privateSupported && usePrivate))
+                    .disabled(importing || !(publicPart != nil && usePublic || privateSupported && usePrivate))
                 }
             }
         }
+        .interactiveDismissDisabled(importing)
+        .alert("确认这是你的备份？", isPresented: $confirming) {
+            Button("取消", role: .cancel) {}
+            Button("这是我的备份，恢复") { importLibrary() }
+        } message: {
+            Text("文件中的身份标识不能证明作者。仅在你确认这是自己导出的文件时恢复。已有和最近删除的回忆会保留，不会被替换。")
+        }
+        .alert("导入完成", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })) {
+            Button("好") { dismiss() }
+        } message: {
+            if let result { Text("恢复本人回忆 \(result.restored) 条，新增收到的回忆 \(result.received) 条，更新 \(result.replaced) 条。跳过已有、最近删除或冲突的回忆 \(result.skipped) 条。") }
+        }
     }
-    private var privateSupported: Bool { ShareScope(rawValue: privatePart?["scope"] as? String ?? "") != nil }
+
+    private var privateSupported: Bool { isLibrary || ShareScope(rawValue: privatePart?["scope"] as? String ?? "") != nil }
+
+    @ViewBuilder private func libraryPreview(_ part: JSONObject, data: JSONObject) -> some View {
+        let exporter = part["exporterId"] as? String
+        let authors = data["authors"] as? [JSONObject] ?? []
+        let name = authors.first { $0["id"] as? String == exporter }?["displayName"] as? String
+        let memories = data["memories"] as? [JSONObject] ?? []
+        let own = memories.filter { $0["authorId"] as? String == exporter && $0["extent"] as? String == "full" }.count
+        Toggle("导入回忆包", isOn: $usePrivate)
+        LabeledContent("回忆数量", value: "\(memories.count) 条")
+        LabeledContent("素材数量", value: "\((data["assets"] as? [JSONObject])?.count ?? 0) 项")
+        if let exporter {
+            LabeledContent("文件标注的导出者", value: "\(name ?? "未署名") · \(exporter.prefix(8))")
+            if exporter == store.journal.authorID { Text("标识与本机一致，仍需你确认文件来源。").font(.footnote) }
+        }
+        if own > 0 && exporter != nil {
+            Picker("导入方式", selection: $mode) {
+                Text("作为收到的回忆").tag(LibraryImportMode.receive)
+                Text("恢复我的备份").tag(LibraryImportMode.restore)
+            }.disabled(!usePrivate)
+        }
+        if mode == .restore {
+            Text(store.journal.canRestoreAuthor ? "本机尚无回忆，将沿用文件中的作者标识。昵称和头像仍使用本机设置。" : "将使用本机的作者标识，不更改你的身份设置。")
+            Text("可恢复导出者的 \(own) 条完整回忆。其他作者的内容仍放在「收到的回忆」。如果之前已收到完全相同且未关联的副本，它将转为本人回忆。已有本人回忆和最近删除的回忆将跳过。")
+        } else {
+            Text("内容会放在「收到的回忆」，不会改动你的回忆。重复项将跳过，版本不同时默认保留本机版本。")
+            let conflicts = store.journal.libraryConflicts(part)
+            if !conflicts.isEmpty {
+                DisclosureGroup("选择要更新的回忆（\(conflicts.count) 条）") {
+                    Text("仅勾选要用文件版本替换的回忆。文件版本不一定较新，替换后仍保留本机关联。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    ForEach(conflicts) { conflict in
+                        Toggle(isOn: Binding(get: { replacements.contains(conflict.id) }, set: { selected in
+                            if selected { replacements.insert(conflict.id) } else { replacements.remove(conflict.id) }
+                        })) {
+                            Text(conflict.title)
+                            Text("作者 \(conflict.author.prefix(8)) · 文件版本 \(conflict.incomingRevision.prefix(8))")
+                        }
+                    }
+                }.disabled(!usePrivate)
+            }
+        }
+    }
+
+    private func importLibrary() {
+        guard !importing else { return }
+        importing = true; importError = nil
+        Task {
+            defer { importing = false }
+            do { result = try await store.confirmLibrary(archive, mode: mode, replacing: replacements, usePublic: usePublic, replacePublic: replacePublic) }
+            catch { importError = error.localizedDescription }
+        }
+    }
 }
 
 private struct CatalogDelta: View {
@@ -201,12 +290,12 @@ struct SharePreview: View {
     }
 }
 
-private struct SharedFiles: Identifiable {
+struct SharedFiles: Identifiable {
     var id: URL { directory }
     let directory: URL, items: [URL]
 }
 
-private struct SystemShare: UIViewControllerRepresentable {
+struct SystemShare: UIViewControllerRepresentable {
     let urls: [URL]
     @Environment(\.dismiss) private var dismiss
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -263,7 +352,7 @@ private struct SystemShare: UIViewControllerRepresentable {
     }
 }
 
-private func safeName(_ value: String) -> String {
+func safeName(_ value: String) -> String {
     let name = String(value.prefix(40)).replacingOccurrences(of: #"[^\p{L}\p{N} _-]"#, with: "-", options: .regularExpression)
     return name.isEmpty ? "NextTime" : name
 }

@@ -1,15 +1,35 @@
+import NextTimeReleaseCore
 import SwiftUI
 
-/// Shared header keeps the three pages aligned; absence of a banner is handled
-/// by the normal journalTabTitle layout, without reserving any image space.
-struct JournalBannerHeader<Actions: View>: View {
+/// At accessibility sizes, keep the subtitle in the scrollable area even without a photo.
+struct JournalListHeader<Actions: View>: View {
+    let page: BannerPage
+    let image: UIImage?
+    let actions: Actions
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        if let image {
+            JournalBannerHeader(title: page.title, subtitle: page.subtitle, image: image, actions: actions)
+                .journalCardRow()
+        } else if textSize.isAccessibilitySize {
+            JournalPageSubtitle(text: page.subtitle)
+                .padding(.bottom, 10)
+                .journalCardRow()
+        }
+    }
+}
+
+private struct JournalBannerHeader<Actions: View>: View {
     let title: String
-    let subtitle: LocalizedStringKey?
+    let subtitle: String
     let image: UIImage
     let actions: Actions
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.journalPalette) private var palette
     @State private var contrast: BannerContrast?
+    @Environment(\.colorSchemeContrast) private var accessibilityContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var coordinateSpace = UUID()
 
     var body: some View {
@@ -22,41 +42,45 @@ struct JournalBannerHeader<Actions: View>: View {
                 .clipped()
                 .overlay {
                     GeometryReader { geometry in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(alignment: .center, spacing: 12) {
-                                Text(title)
-                                    .font(JournalTitleFont.font)
-                                    .lineLimit(1).minimumScaleFactor(0.8)
-                                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        ZStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(title).font(JournalTitleFont.font)
+                                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
                                     .accessibilityAddTraits(.isHeader)
                                     .accessibilityIdentifier("banner-title")
-                                    .layoutPriority(1)
-                                    .modifier(BannerLegibility(contrast: contrast, viewport: geometry.size, space: coordinateSpace))
-                                Spacer(minLength: 0)
-                                HStack(spacing: 8) { actions }
-                                    .labelStyle(.iconOnly)
-                                    .font(.system(size: 18, weight: .medium))
-                                    .buttonStyle(BannerHeaderButtonStyle(contrast: contrast, viewport: geometry.size, space: coordinateSpace))
+                                if !textSize.isAccessibilitySize {
+                                    Text(subtitle).font(.footnote)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .accessibilityIdentifier("banner-subtitle")
+                                }
                             }
-                            Spacer(minLength: 0)
-                            if let subtitle, !textSize.isAccessibilitySize {
-                                Text(subtitle).font(.subheadline)
-                                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .multilineTextAlignment(.leading)
-                                    .accessibilityIdentifier("banner-subtitle")
-                                    .modifier(BannerLegibility(contrast: contrast, viewport: geometry.size, space: coordinateSpace))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.32), radius: 1, y: 1)
+                            .padding(.horizontal, 16).padding(.bottom, 14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background {
+                                let strong = accessibilityContrast == .increased || reduceTransparency
+                                LinearGradient(colors: [.black.opacity(strong ? 0.86 : 0.56), .black.opacity(strong ? 0.95 : 0.76)],
+                                               startPoint: .top, endPoint: .bottom)
+                                    .overlay(alignment: .top) {
+                                        LinearGradient(colors: [.clear, .black.opacity(strong ? 0.86 : 0.56)],
+                                                       startPoint: .top, endPoint: .bottom)
+                                            .frame(height: 68).offset(y: -68)
+                                    }
                             }
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                            HStack(spacing: 8) { actions }
+                                .labelStyle(.iconOnly)
+                                .font(.system(size: 18, weight: .medium))
+                                .buttonStyle(BannerHeaderButtonStyle(contrast: contrast, viewport: geometry.size, space: coordinateSpace))
+                                .padding(10)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 2).padding(.bottom, 12)
-                        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                         .coordinateSpace(name: coordinateSpace)
                     }
                 }
-            if let subtitle, textSize.isAccessibilitySize {
-                // Keep the image 16:9 and honor the full accessibility text size.
+                .clipped()
+            if textSize.isAccessibilitySize {
                 JournalPageSubtitle(text: subtitle)
                     .accessibilityIdentifier("banner-subtitle")
                     .padding(.horizontal, 20).padding(.vertical, 12)
@@ -80,7 +104,7 @@ private struct BannerHeaderButtonStyle: ButtonStyle {
     let space: UUID
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.frame(width: 44, height: 44)
-            .modifier(BannerLegibility(contrast: contrast, viewport: viewport, space: space, isButton: true))
+            .modifier(BannerLegibility(contrast: contrast, viewport: viewport, space: space))
             .opacity(configuration.isPressed ? 0.65 : 1)
     }
 }
@@ -97,7 +121,6 @@ private struct BannerLegibility: ViewModifier {
     let contrast: BannerContrast?
     let viewport: CGSize
     let space: UUID
-    var isButton = false
     @Environment(\.colorSchemeContrast) private var accessibilityContrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var frame: CGRect = .zero
@@ -107,14 +130,12 @@ private struct BannerLegibility: ViewModifier {
         let foreground: Color = ink.darkText ? .black : .white
         let backing: Color = ink.darkText ? .white : .black
         let strong = accessibilityContrast == .increased || reduceTransparency
-        let opacity = strong ? 1 : max(isButton ? 0.20 : 0, ink.scrimOpacity)
+        let opacity = strong ? 1 : max(0.32, ink.scrimOpacity)
         content
             .foregroundStyle(foreground)
-            .shadow(color: backing.opacity(0.45), radius: isButton ? 0 : 1, y: 1)
             .background {
-                RoundedRectangle(cornerRadius: isButton ? 22 : 8)
+                Circle()
                     .fill(backing.opacity(opacity))
-                    .padding(isButton ? 0 : -4)
                     .allowsHitTesting(false)
             }
             .contentShape(Rectangle())
